@@ -1281,7 +1281,9 @@ window.HAZIR_HUTBELER = [{"file":"2026-11-27-yetim.json","date":"27.11.2026","ti
     ws.forEach((w, k) => w.classList.toggle('hit', k < n));
     // Son cümle okundu: son duyulan kelimeden CLOSE_MS sonra projeksiyon kendiliğinden kararır.
     // İmam son cümleyi okumayı sürdürdükçe (yeni kelime duyuldukça) süre baştan başlar.
-    if (listening && i === state.rows.length - 1 && i === state.current && progress >= 0.85 && !state.blank && n > endHits) {
+    // Son kelime ses tanımada kaçabilir: son cümlenin bir kelimesi dışında hepsi duyulduysa da sayılır
+    const nearlyAll = progress >= 0.85 || (ws.length >= 3 && n >= ws.length - 1);
+    if (listening && i === state.rows.length - 1 && i === state.current && nearlyAll && !state.blank && n > endHits) {
       endHits = n;
       endArmedAt = Date.now();
       clearTimeout(endTimer);
