@@ -1380,8 +1380,10 @@ window.HAZIR_HUTBELER = [{"file":"2026-11-27-yetim.json","date":"27.11.2026","ti
       state.blank = state.autoBlank = false;
       $('#btnBlank').setAttribute('aria-pressed', 'false');
       tlog('esc', { ekran: 'acilis' });
+      // Açılış ekranından sonra hutbe kaldığı yerden değil, baştan başlar
+      if (!isVaaz() && state.rows.length) { state.current = 0; tracker.goto(0); markCurrent(); }
       if (state.splash) { persist(); broadcast(); } else setSplash(true);
-      toast('Açılış ekranı');
+      toast('Açılış ekranı · hutbe baştan başlayacak');
     } else {
       tlog('esc', { ekran: 'siyah' });
       setBlank(true, true);
