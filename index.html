@@ -884,8 +884,11 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
           if (this._advance(1, this.startIdx + lastMatchAt + 1)) continue;
           return;
         }
-        // 2) İmam bir sonraki cümlelere geçmiş (son duyulan kelimeler sonraki cümlenin başı)
-        const jumped = this._lookahead(seg, matched / words.length);
+        // 2) İmam bir sonraki cümlelere geçmiş (son duyulan kelimeler sonraki cümlenin başı).
+        //    Cümle neredeyse bittiyse (son kelimesi kaçmış ya da yanlış duyulmuş olabilir) sonraki cümlenin ilk 2 kelimesi yeter.
+        // Kısa hitaplar ("Değerli Müminler!") hiç duyulmamış olabilir: onlarda sonraki cümlenin başı her zaman yeter
+        const nearEnd = words.length <= 3 ? true : p >= words.length - 2 && matched / words.length >= 0.6;
+        const jumped = this._lookahead(seg, matched / words.length, nearEnd);
         if (jumped) continue;
         // 3) Kayıp takibi geri bul
         if (this._resync(seg)) continue;
@@ -896,7 +899,24 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
       }
     }
 
-    _lookahead(seg, curCoverage) {
+    _lookahead(seg, curCoverage, nearEnd = false) {
+      // Cümle sonuna gelinmişken: sonraki cümlenin ilk 2 kelimesi (biri en az 4 harfli); baştaki kelimeler kaçmışsa 2.–3. ya da 3.–4. kelimesi
+      if (nearEnd) {
+        const nxt = this.sentences[this.current + 1];
+        if (nxt && nxt.length >= 2 && seg.length >= 2) {
+          const window = seg.slice(-4);
+          for (const off of nxt.length >= 4 ? [0, 1, 2] : nxt.length >= 3 ? [0, 1] : [0]) {
+            const a = nxt[off], b = nxt[off + 1];
+            if (a.length < 4 && b.length < 4) continue;
+            for (let s = 0; s + 2 <= window.length; s++) {
+              if (similar(window[s], a) && similar(window[s + 1], b)) {
+                const absStart = this.startIdx + (seg.length - window.length) + s;
+                return this._advance(1, absStart, off);
+              }
+            }
+          }
+        }
+      }
       for (let k = 1; k <= 3; k++) {
         const nxt = this.sentences[this.current + k];
         if (!nxt || !nxt.length) continue;
