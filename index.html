@@ -879,8 +879,8 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
           return;
         }
         // 1b) Cümlenin çoğu duyuldu, son kelimeleri yanlış anlaşıldı ama imam devam ediyor:
-        // cümleye uymayan 6 kelime daha geldiyse cümle bitmiştir
-        if (words.length > 4 && matched / words.length >= 0.6 && p >= words.length - 3 && seg.length - 1 - lastMatchAt >= 6) {
+        // cümleye uymayan 6 kelime (cümlenin çoğu duyulduysa 4) daha geldiyse cümle bitmiştir
+        if (words.length > 4 && matched / words.length >= 0.6 && p >= words.length - 3 && seg.length - 1 - lastMatchAt >= (matched / words.length >= 0.8 ? 4 : 6)) {
           if (this._advance(1, this.startIdx + lastMatchAt + 1)) continue;
           return;
         }
