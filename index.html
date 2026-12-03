@@ -1976,7 +1976,7 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-04-uc-aylar.json","date":"04.12.2026",
   function refreshChanged(h) {
     if (listening) return 0;
     const tl = state.trackLang, src = h.data.rows;
-    if (src.length !== state.rows.length || src.some((r, i) => r[tl] !== state.rows[i][tl])) return 0; // yapı değişmiş: tam yükleme gerekir
+    if (src.length !== state.rows.length || src.some((r, i) => r[tl] !== state.rows[i][tl])) return -1; // yapı değişmiş: tam yükleme gerekir
     const fx = loadFixes()[h.file] || {};
     let n = 0;
     state.rows.forEach((r, i) => {
@@ -2013,7 +2013,25 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-04-uc-aylar.json","date":"04.12.2026",
       // Hutbe başlamadıysa yeniden yükle; elle yapılan düzeltmeler arşivden geri uygulanır, silinmez.
       const changed = state.readySig !== sig(READY[0]) || hasMissing(READY[0]);
       if (!changed) return;
-      if (state.current > 0) { refreshChanged(READY[0]); return; }
+      if (state.current > 0) {
+        if (refreshChanged(READY[0]) !== -1) return;
+        // Satır yapısı değişmiş (ör. bir hitap sonraki satıra taşındı): dinleme kapalıyken yeniden yükle, okunan cümlede kal
+        const tl = state.trackLang, curTr = (state.rows[state.current] || {})[tl] || '', at = state.current, wasBlank = state.blank;
+        syncFixes();
+        loadReady(0);
+        const rows = state.rows.map((r) => r[tl] || '');
+        let idx = rows.indexOf(curTr);
+        if (idx < 0) idx = rows.findIndex((t) => t && curTr && (t.includes(curTr) || curTr.includes(t)));
+        if (idx < 0) idx = Math.min(at, state.rows.length - 1);
+        state.current = idx;
+        if (wasBlank) state.blank = true;
+        tracker.goto(idx);
+        commit({ keepTracker: true });
+        renderLive();
+        if (!$('#tab-texts').hidden) { renderSources(); renderRows(); }
+        toast(`Hutbe güncellendi: ${READY[0].date} · ${READY[0].title}`);
+        return;
+      }
       syncFixes();
       loadReady(0);
       setSplash(true);
