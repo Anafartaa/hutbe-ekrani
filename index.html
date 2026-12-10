@@ -1154,7 +1154,16 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-04-uc-aylar.json","date":"04.12.2026",
   let state = HutbeState.load();
   let displayWin = null;
   const preview = $('#preview');
-  const READY = window.HAZIR_HUTBELER || [];
+  // Diyanet metninin 1. satırı hutbenin başlığıdır ("ÜÇ AYLAR"); imam okumaz, başlık zaten ekranın üstünde yazar.
+  // Bu yüzden hazır hutbelerde başlık satırı atlanır: açılış ekranından sonra doğrudan "Muhterem Müslümanlar" gelir.
+  function dropTitleRow(h) {
+    const rows = h && h.data && h.data.rows;
+    if (!rows || rows.length < 2 || h.data.titleDropped) return h;
+    const t = String(rows[0][h.data.trackLang || 'tr'] || rows[0].tr || '').trim();
+    if (t && t.split(/\s+/).length <= 6 && !/[.!?…:;,]/.test(t)) { h.data.rows = rows.slice(1); h.data.titleDropped = true; }
+    return h;
+  }
+  const READY = (window.HAZIR_HUTBELER || []).map(dropTitleRow);
 
   // ---------- Bildirim ve onay (tarayıcı pencereleri yerine sayfa içinde) ----------
   let toastTimer = null;
@@ -2063,7 +2072,7 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-04-uc-aylar.json","date":"04.12.2026",
       const html = await (await fetch(location.href.split('#')[0], { cache: 'no-store' })).text();
       const m = html.match(/window\.HAZIR_HUTBELER = (\[[\s\S]*?\]);\s*(?:<\/script>|\n)/);
       if (!m) return;
-      const list = JSON.parse(m[1]);
+      const list = JSON.parse(m[1]).map(dropTitleRow);
       if (!Array.isArray(list) || !list.length || !list[0].data || (READY[0] && list[0].file === READY[0].file && sig(list[0]) === sig(READY[0]))) return;
       READY.splice(0, READY.length, ...list);
       renderReadyList();
