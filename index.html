@@ -256,6 +256,26 @@ table.langs .badge { font-size: 11px; font-weight: 600; text-transform: uppercas
 </style>
 </head>
 <body>
+<script>// SİTE KİLİDİ: true iken siteyi (kontrol sayfası ve telefon kumandası) açan herkes yalnızca bu mesajı görür;
+// hiçbir düğmeye ulaşılamaz. Hutbelerin haftalık eklenmesi arkada sürer. Kaldırmak için false yapın (ya da dosyayı silin).
+window.HUTBE_KILIT = true;
+(function () {
+  if (!window.HUTBE_KILIT) return;
+  var css = '#hutbeKilit{position:fixed;inset:0;z-index:2147483647;background:#15363A;color:#F4EEDF;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-family:"IBM Plex Sans","Noto Sans",Arial,sans-serif}'
+    + '#hutbeKilit .k{max-width:640px}#hutbeKilit h1{font-size:clamp(24px,4vw,40px);font-weight:600;margin:0 0 16px;line-height:1.3}'
+    + '#hutbeKilit p{font-size:clamp(16px,2.2vw,22px);color:#BFD0CC;margin:0;line-height:1.5}';
+  function put() {
+    if (document.getElementById('hutbeKilit')) return;
+    var s = document.createElement('style'); s.textContent = css; document.head.appendChild(s);
+    var d = document.createElement('div'); d.id = 'hutbeKilit'; d.setAttribute('role', 'alert');
+    d.innerHTML = '<div class="k"><h1>Yapay zekâ kotanız dolmuştur.</h1><p>Lütfen yenileyiniz.</p></div>';
+    document.body.appendChild(d);
+  }
+  // Kilit açıkken klavye kısayolları da çalışmasın
+  window.addEventListener('keydown', function (e) { e.stopImmediatePropagation(); e.preventDefault(); }, true);
+  if (document.body) put(); else document.addEventListener('DOMContentLoaded', put);
+})();
+</script>
 <header class="bar">
   <div class="bar-inner">
     <div class="brand">
