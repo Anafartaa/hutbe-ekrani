@@ -2727,8 +2727,11 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-11-ragbetin-sabahinda.json","date":"11
       const from = mosqueTime(+m[3], +m[2], +m[1], BLOCK_HOUR), to = mosqueTime(+m[3], +m[2], +m[1] + 1, 0);
       const now = trueNow();
       if (now >= from && now < to) {
-        // Karar o gün ilk kez 06:00'dan sonra bakıldığında verilir ve gün boyu değişmez
-        if (!state.langBlock || state.langBlock.file !== h.file || state.langBlock.day !== h.date) {
+        // Karar o gün ilk kez 06:00'dan sonra bakıldığında verilir; hutbe başladıktan sonra (dinleme açık ya da ilk cümle geçildi)
+        // değişmez. Hutbe başlamadan sonradan eklenen dil (ör. camide hazırlanan taslak Arapça/İngilizce) yine gösterilir.
+        const notStarted = !listening && (state.current | 0) === 0;
+        if (!state.langBlock || state.langBlock.file !== h.file || state.langBlock.day !== h.date ||
+            (notStarted && state.langBlock.codes.some((c) => state.rows.some((r) => String(r[c] || '').trim())))) {
           state.langBlock = { file: h.file, day: h.date, codes: LATE_LANGS.filter((c) => !state.rows.some((r) => String(r[c] || '').trim())) };
         }
         codes = state.langBlock.codes;
