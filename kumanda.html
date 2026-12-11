@@ -609,7 +609,7 @@ window.HUTBE_KILIT = false;
     if (!b || !st) return;
     const k = b.dataset.k;
     if (k === 'hutbe') { if (st.splash && send('splash', { on: false })) predict((s) => { s.splash = false; }); }
-    if (k === 'splash' && send('splash', { on: true })) predict((s) => { s.splash = true; if (s.autoBlank) s.blank = s.autoBlank = false; });
+    if (k === 'splash' && send('splash', { on: true })) predict((s) => { s.splash = true; s.cur = 0; if (s.autoBlank) s.blank = s.autoBlank = false; });
   });
   $('#bBlank').addEventListener('click', () => { const on = !(st && st.blank); if (send('blank', { on })) predict((s) => { s.blank = on; s.autoBlank = false; }); });
   $('#bFirst').addEventListener('click', async () => { if (await ask('Hutbe başa alınsın mı?', 'Başa dön') && send('first')) predict((s) => { s.cur = 0; s.splash = false; if (s.autoBlank) s.blank = s.autoBlank = false; }); });
@@ -617,7 +617,7 @@ window.HUTBE_KILIT = false;
   function pick(li) {
     if (!li || !st) return;
     const i = li.dataset.i;
-    if (i === '-1') { if (send('splash', { on: true })) predict((s) => { s.splash = true; if (s.autoBlank) s.blank = s.autoBlank = false; }); }
+    if (i === '-1') { if (send('splash', { on: true })) predict((s) => { s.splash = true; s.cur = 0; if (s.autoBlank) s.blank = s.autoBlank = false; }); }
     else if (/^\d+$/.test(i)) doGo(+i);
   }
   $('#list').addEventListener('click', (e) => pick(e.target.closest('li[data-i]')));
