@@ -1349,7 +1349,17 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-11-ragbetin-sabahinda.json","date":"11
   let endTimer = null;
   let endArmedAt = 0;
   let endHits = 0;
-  $('#btnSplash').onclick = () => setSplash(!state.splash);
+  // Elle açılış ekranına geçilince hutbe başa alınır: sonraki "ileri" ilk cümleyi gösterir (kaldığı yerden devam etmez)
+  function showSplash(on) {
+    if (on && !state.splash && !isVaaz() && state.rows.length && state.current > 0) {
+      tlog('açılış', { from: state.current + 1 });
+      state.current = 0;
+      tracker.goto(0);
+      markCurrent();
+    }
+    setSplash(on);
+  }
+  $('#btnSplash').onclick = () => showSplash(!state.splash);
   // Ekranı karart: projeksiyon simsiyah olur (ör. hutbe öncesi/sonrası), hutbe yerinde kalır.
   // auto: hutbe bitince kendiliğinden karardı; bir cümleye geçilince ya da açılış açılınca kendiliğinden açılır.
   function setBlank(on, auto = false) {
@@ -2460,7 +2470,7 @@ window.HAZIR_HUTBELER = [{"file":"2026-12-11-ragbetin-sabahinda.json","date":"11
     go: (i) => go(+i),
     first: () => go(0),
     listen: (on) => { if (on && !listening) startListening(); if (!on && listening) stopListening(); },
-    splash: (on) => setSplash(!!on),
+    splash: (on) => showSplash(!!on),
     blank: (on) => setBlank(!!on),
     toast: (m) => toast(m),
     onChange: (fn) => changeHooks.push(fn),
