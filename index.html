@@ -918,7 +918,7 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
         //    Cümle neredeyse bittiyse (son kelimesi kaçmış ya da yanlış duyulmuş olabilir) sonraki cümlenin ilk 2 kelimesi yeter.
         // Kısa hitaplar ("Değerli Müminler!") hiç duyulmamış olabilir: onlarda sonraki cümlenin başı her zaman yeter
         const nearEnd = words.length <= 3 ? true : p >= words.length - 2 && matched / words.length >= 0.6;
-        const jumped = this._lookahead(seg, matched / words.length, nearEnd);
+        const jumped = this._lookahead(seg, matched / words.length, nearEnd, lastMatchAt);
         if (jumped) continue;
         // 3) Kayıp takibi geri bul
         if (this._resync(seg)) continue;
@@ -929,7 +929,7 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
       }
     }
 
-    _lookahead(seg, curCoverage, nearEnd = false) {
+    _lookahead(seg, curCoverage, nearEnd = false, curLast = -1) {
       // Cümle sonuna gelinmişken: sonraki cümlenin ilk 2 kelimesi (biri en az 4 harfli); baştaki kelimeler kaçmışsa 2.–3. ya da 3.–4. kelimesi
       if (nearEnd) {
         const nxt = this.sentences[this.current + 1];
@@ -958,6 +958,11 @@ window.DISPLAY_HTML = "<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charse
           let ok = true;
           for (let q = 0; q < need; q++) if (!similar(window[s + q], nxt[q])) { ok = false; break; }
           // Kısa hitap cümleleri ("Aziz Müminler!") tamamı duyulunca da geçerli sayılır
+          // Bu kelimeler ekrandaki cümlenin kendisinde de geçiyorsa ("Bu ilahi ikaz..." diye başlayan art arda cümleler,
+          // sonu "Ey İnsan!" olan cümle) atlama: o kelimeler ekrandaki cümleye aittir
+          if (ok && seg.length - window.length + s <= curLast) ok = false;
+          const cur = this.sentences[this.current] || [];
+          if (ok && k > 1 && cur.length > need && nxt.slice(0, need).every((w, q) => similar(cur[cur.length - need + q], w))) ok = false;
           if (ok && (k > 1 || curCoverage >= 0.3 || need >= 3 || need === nxt.length)) {
             const absStart = this.startIdx + (seg.length - window.length) + s;
             return this._advance(k, absStart);
