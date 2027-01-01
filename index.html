@@ -4051,7 +4051,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   let autoBusy = false, readyDay = '', eksikSes = [];
   const LOADED_AT = Date.now(), YENILE_KEY = 'hutbe-kuran.yenilendi';
-  // Tıklanmadan ses çalınabiliyor mu (Chrome Hutbe-Baslat.bat kısayoluyla açıldıysa evet). Değilse okuma öncesi
+  // Tıklanmadan ses çalınabiliyor mu (Chrome Hutbe-Ekrani.bat ile açıldıysa evet). Değilse okuma öncesi
   // sayfa yenilenmez: yenilenen sayfada tarayıcı sesi engeller.
   let sesIzni = null;
   (async () => {
@@ -4080,11 +4080,11 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     try {
       let pl = await fridayPlan(day);
       if (!pl) return;
-      // Okumadan 5 dk önce sayfa bir kez yenilenir: en yeni hutbe ve imamın son Moğolca/Kazakça düzeltmeleri gelsin
-      // (sayfa son 10 dakikada açıldıysa zaten günceldir)
+      // Okumadan 5 dk önce en yeni hutbe ve imamın son Moğolca/Kazakça düzeltmeleri arka planda alınır. Sayfa yenilenmez:
+      // projeksiyonda cemaat yenilenen sayfayı görmesin, tarayıcı da sesi yeniden engellemesin.
       if (App.trueNow() >= pl.startAt - 5 * 60000 && readLS(YENILE_KEY, '') !== day.key) {
         writeLS(YENILE_KEY, day.key);
-        if (Date.now() - LOADED_AT > 10 * 60000 && !App.listening && navigator.onLine && sesIzni === true) { location.reload(); return; }
+        if (navigator.onLine) App.refreshHutbe().catch(() => {});
       }
       if (readLS(VAAZ_KEY, '') === day.key) { // bu hafta vaaz: okuma yok
         if (App.trueNow() < pl.startAt) return;
