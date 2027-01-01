@@ -1363,6 +1363,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const code = trackLang().code;
     $('#trackLabel').textContent = trackLang().name + ' · imamın okuduğu';
     const list = $('#liveList');
+    delete list.dataset.kuran;
     list.innerHTML = state.rows.map((r, i) => {
       const words = String(r[code] || '').split(/\s+/).filter(Boolean).map((w) => `<span class="w">${esc(w)}</span>`).join(' ');
       return `<li data-i="${i}" class="${i === state.current ? 'cur' : i < state.current ? 'done' : ''}"><span class="n">${i + 1}</span><span>${words || '<i>(boş)</i>'}</span></li>`;
@@ -2994,7 +2995,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     $('#scriptTitle').textContent = 'Vaaz metni';
     $('#trackLabel').textContent = 'Türkçe · canlı çeviri';
     const icon = { bekliyor: '<span class="vz-st wait" title="Çevriliyor">…</span>', hata: '<span class="vz-st err" title="Çevrilemedi">!</span>', tamam: '' };
-    const list = $('#liveList');
+    const list = $("#liveList");
+    delete list.dataset.kuran;
     const atEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 40;
     const acct = cami && cami.hesap;
     list.innerHTML = (acct ? '' : '<li class="empty-msg">Vaaz çevirisi için önce <b>Ayarlar → Hesap</b> bölümünden imam hesabıyla giriş yapın.</li>') +
@@ -4076,7 +4078,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   async function renderList() {
     const M = await meta().catch(() => null);
     const list = $('#liveList');
-    if (!M) { list.innerHTML = '<li class="empty-msg">Kuran verisi indirilemedi. İnternet bağlantısını kontrol edin.</li>'; return; }
+    if (!M) { delete list.dataset.kuran; list.innerHTML = '<li class="empty-msg">Kuran verisi indirilemedi. İnternet bağlantısını kontrol edin.</li>'; return; }
     const sel = $('#kSure');
     if (!sel.options.length) sel.innerHTML = M.sureler.map((S) => `<option value="${S.n}">${S.n}. ${esc(S.ad)} (${S.ayet} ayet)</option>`).join('');
     const s = K().sel || 1;
@@ -4084,10 +4086,11 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     $('#scriptTitle').textContent = `${M.sureler[s - 1].ad} Sûresi`;
     $('#trackLabel').textContent = 'İshak Danış · Diyanet meali';
     $('#counterLbl').textContent = 'Ayet';
-    if (listSure !== s || !list.querySelector('li[data-i]')) {
+    if (list.dataset.kuran !== String(s)) { // liste başka bir şey (hutbe, vaaz, başka sure) gösteriyorsa yeniden çiz
       listSure = s;
       const d = await sure(s).catch(() => null);
-      if (!d) { list.innerHTML = '<li class="empty-msg">Bu surenin metni indirilemedi (internet yok).</li>'; return; }
+      if (!d) { delete list.dataset.kuran; list.innerHTML = '<li class="empty-msg">Bu surenin metni indirilemedi (internet yok).</li>'; return; }
+      list.dataset.kuran = String(s);
       list.innerHTML = d.ar.map((t, i) => {
         const m = meal(d.tr, i + 1); // aynı meal birkaç ayete aitse yalnızca ilkinde yazılır
         const tr = m.g && m.g[0] !== i + 1 ? `<i class="muted">(meali ${m.g[0]}–${m.g[1]}. ayetlerle birlikte)</i>` : esc(m.t);
