@@ -4180,12 +4180,33 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   // ---------- Haftalar: hatim, cuma okumalarına bölünmüş hâli ----------
   async function haftaListesi() {
     if (haftalar) return haftalar;
+    // Haftalar, cuma okumasının gerçekten okuyacağı yerlerle aynı olsun: kayıtlı "sıradaki yer"den itibaren
+    // cuma planıyla hesaplanır; ondan önceki haftalar Bakara 1'den başlayan düzenle gösterilir, sıradaki yere
+    // taşan hafta o yerden hemen önce kesilir.
     const M = await meta(), kap = await closing(), ss = await sayfaSonu(), out = [];
-    let p = { s: 2, a: 1 };
+    const opt = { kapanisMs: kap.ms, sayfaSonu: ss }, win = windowMs() - RES;
+    const key = (q) => q.s * 1000 + q.a, hedef = { s: pos.s, a: pos.a };
+    let p = hedef.s === 1 || key(hedef) <= key({ s: 2, a: 1 }) ? hedef : { s: 2, a: 1 };
+    let once = p !== hedef; // sıradaki yerden önceki haftalar
     for (let i = 0; i < 150; i++) {
-      const pl = P.plan(M, p, windowMs() - RES, { kapanisMs: kap.ms, sayfaSonu: ss });
+      let pl = P.plan(M, p, win, opt);
       if (!pl) break;
-      pl.no = i + 1; out.push(pl);
+      if (once) {
+        const ay = pl.segs.filter((g) => g.tip === 'ayet');
+        const gecer = ay.some((g) => key(g) >= key(hedef));
+        if (gecer) { // bu hafta sıradaki yere taşıyor: oradan önce kes
+          const j = pl.segs.findIndex((g) => g.tip === 'ayet' && key(g) >= key(hedef));
+          const onceki = pl.segs.slice(0, j).filter((g) => g.tip === 'ayet');
+          if (onceki.length) {
+            const kapanis = pl.segs.filter((g) => g.tip === 'kapanis');
+            pl = Object.assign({}, pl, { segs: pl.segs.slice(0, j).concat(kapanis), son: { s: onceki[onceki.length - 1].s, a: onceki[onceki.length - 1].a }, sonraki: hedef, kisa: true });
+            pl.no = out.length + 1; out.push(pl);
+          }
+          once = false; p = hedef; continue;
+        }
+        if (key(pl.sonraki) === key(hedef)) once = false;
+      }
+      pl.no = out.length + 1; out.push(pl);
       if (pl.sonraki.s === 2 && pl.sonraki.a === 1) break;
       p = pl.sonraki;
     }
@@ -4194,7 +4215,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function haftaYazi(M, pl) {
     const ad = (n) => M.sureler[n - 1].ad;
     const f = pl.ilk, l = pl.son;
-    return `${pl.no}. hafta · ${ad(f.s)} ${f.a}` + (f.s === l.s ? `–${l.a}` : ` – ${ad(l.s)} ${l.a}`);
+    return `${pl.no}. hafta · ${ad(f.s)} ${f.a}` + (f.s === l.s ? `–${l.a}` : ` – ${ad(l.s)} ${l.a}`) + (pl.kisa ? ' (kısa)' : '');
   }
   // seçili hafta, ancak sure/ayet kutuları hâlâ o haftanın başını gösteriyorsa geçerlidir
   function haftaSecili() {
@@ -4206,7 +4227,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   async function renderHaftalar() {
     const sel = $('#kHafta'); if (!sel) return;
     const M = await meta(), w = await haftaListesi();
-    const simdi = w.findIndex((pl) => { const ay = pl.segs.filter((g) => g.tip === 'ayet'); return ay.some((g) => g.s === pos.s && g.a === pos.a); });
+    const simdi = w.findIndex((pl) => pl.ilk.s === pos.s && pl.ilk.a === pos.a); // sıradaki cuma her zaman bir haftanın başıdır
     sel.innerHTML = '<option value="">Haftalar… (hatim ' + w.length + ' cuma)</option>' +
       w.map((pl, i) => `<option value="${i + 1}"${i + 1 === haftaNo ? ' selected' : ''}>${esc(haftaYazi(M, pl))}${i === simdi ? ' ← sıradaki cuma' : ''}</option>`).join('');
   }
