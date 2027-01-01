@@ -471,8 +471,8 @@ window.HUTBE_KILIT = false;
         <p class="k-plan" id="koPlan">Hesaplanıyor…</p>
         <div class="k-grid">
           <span class="label">Kapanış sesi (Sadakallahulazîm)</span>
-          <span id="koKapanis" class="muted">Yüklenmedi: yalnızca yazı gösterilir</span>
-          <label class="btn ghost" for="koKapanisDosya">Ses dosyası seç</label><input type="file" id="koKapanisDosya" accept="audio/*" class="sr">
+          <span id="koKapanis" class="muted">İshak Danış (hazır)</span>
+          <label class="btn ghost" for="koKapanisDosya">Başka ses yükle</label><input type="file" id="koKapanisDosya" accept="audio/*" class="sr">
           <button id="koKapanisDinle" class="ghost" hidden>Dinle</button><button id="koKapanisSil" class="ghost" hidden>Kaldır</button>
         </div>
         <div class="k-grid">
@@ -3376,7 +3376,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   const urls = new Map();
   async function srcFor(dosya) {
     if (urls.has(dosya)) return urls.get(dosya);
-    const blob = dosya === 'kapanis' ? (await dbGet('ses', 'kapanis') || {}).blob : await sesBlob(dosya);
+    const blob = dosya === 'kapanis' ? await closingBlob() : await sesBlob(dosya);
     if (!blob) throw new Error('ses yok');
     const u = URL.createObjectURL(blob);
     urls.set(dosya, u);
@@ -3652,12 +3652,30 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const p = $('#kPlay'); if (p) p.disabled = !!imam;
   }
 
-  // ---------- Kapanış sesi (Sadakallahulazîm): kullanıcı yükler ----------
+  // ---------- Kapanış sesi (Sadakallahulazîm) ----------
+  // Hazır: İshak Danış'ın aşr-ı şerif kaydının sonundan (kuran/kapanis.mp3). Ayarlardan başka bir ses yüklenirse o çalınır.
+  const HAZIR_MS = 7523;
   let closingCache = null;
+  async function builtinBlob() {
+    let b = await dbGet('ses', 'kapanis-hazir');
+    if (b) return b;
+    const r = await fetch(BASE + 'kapanis.mp3');
+    if (!r.ok) throw new Error('kapanış ' + r.status);
+    b = await r.blob();
+    await dbPut('ses', 'kapanis-hazir', b).catch(() => {});
+    return b;
+  }
+  async function closingBlob() {
+    const c = await dbGet('ses', 'kapanis');
+    return c && c.blob ? c.blob : builtinBlob();
+  }
   async function closing() {
     if (closingCache) return closingCache;
     const c = await dbGet('ses', 'kapanis');
-    closingCache = c && c.blob ? { ms: c.ms || 0, ad: c.ad || 'ses dosyası' } : { ms: 0 };
+    if (c && c.blob) closingCache = { ms: c.ms || 0, ad: c.ad || 'ses dosyası', yuklenen: true };
+    else {
+      try { await builtinBlob(); closingCache = { ms: HAZIR_MS, ad: 'İshak Danış (hazır)' }; } catch (e) { return { ms: 0 }; } // internet yok: sonra yine denenir
+    }
     return closingCache;
   }
   function durationOf(blob) {
@@ -3896,7 +3914,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (document.activeElement !== sel && document.activeElement !== $('#koAyet')) { sel.value = String(pos.s); $('#koAyet').value = String(pos.a); $('#koAyet').max = String(M.sureler[pos.s - 1].ayet); }
     const kap = await closing();
     $('#koKapanis').textContent = kap.ms ? `${kap.ad} (${(kap.ms / 1000).toFixed(1)} sn)` : 'Yüklenmedi: kapanışta yalnızca yazı gösterilir';
-    $('#koKapanisDinle').hidden = $('#koKapanisSil').hidden = !kap.ms;
+    $('#koKapanisDinle').hidden = !kap.ms;
+    $('#koKapanisSil').hidden = !kap.yuklenen;
     const win = windowMs();
     planEl.classList.toggle('err', !(win > 60000));
     if (!(win > 60000)) { planEl.textContent = 'Bitiş saati başlangıçtan en az 1 dakika sonra olmalı.'; return; }
@@ -3972,7 +3991,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     App.toast('Kapanış sesi kaydedildi');
   };
   $('#koKapanisSil').onclick = async () => {
-    if (!(await App.ask('Kapanış sesi silinsin mi? Kapanışta yalnızca yazı gösterilir.', 'Sil'))) return;
+    if (!(await App.ask('Yüklenen kapanış sesi kaldırılsın mı? Hazır kayıt (İshak Danış) çalınır.', 'Kaldır'))) return;
     await dbDel('ses', 'kapanis'); closingCache = null; dropUrl('kapanis'); renderSettings();
   };
   $('#koKapanisDinle').onclick = async () => { try { const a = new Audio(await srcFor('kapanis')); a.play(); } catch (e) { App.toast('Çalınamadı'); } };
