@@ -344,6 +344,7 @@ window.HUTBE_KILIT = false;
           <label class="check"><input type="checkbox" id="kKapanis" checked> Sonunda Sadakallahulazîm</label></div>
         <div class="k-row"><button id="kImam" class="ghost" title="Ses çalınmaz; mikrofon imamı dinler, ekran okuduğu ayeti takip eder (← → ile de ilerler)">🎙 İmam okuyor</button>
           <label class="check" title="Her cuma kendiliğinden okuma (saatleri Ayarlar > Kuran'da)"><input type="checkbox" id="kOto"> Cuma otomatik okuma</label></div>
+        <div class="k-row"><button id="kIndir" class="ghost" title="Bütün surelerin sesini ve mushaf sayfalarını bu bilgisayara indirir (~945 MB); sonra internetsiz de okunur">⬇ Tüm sureleri indir</button></div>
         <div class="k-state" id="kDurum" aria-live="polite"></div>
       </div>
       <div class="vaaz-tools" id="vaazTools" hidden><button id="vaazNew" class="ghost">Yeni vaaz</button><button id="vaazSave" class="ghost">Metni indir</button></div>
@@ -3204,6 +3205,125 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   return { plan, nextPos, prevPos, valid, parts, at, mins, nextFriday, weeks, split, contiguous, FILE_GAP, CLOSE_GAP, SILENT_CLOSE };
 });
 </script>
+<script>// İmam okurken ayet takibi (Kuran modu, "İmam okuyor").
+// Ses tanıma Arapça tilaveti çoğu zaman kelimelere yanlış böler, harf düşürür, kelimeleri birleştirir.
+// Bu yüzden kelime kelime değil HARF HARF karşılaştırılır: duyulan son harfler (boşluksuz), okunan ayetin
+// ve sonraki birkaç ayetin harf dizisinde en az hatayla nerede geçiyor? Eşleşmenin bittiği yer, imamın
+// o anda okuduğu yerdir; orası hangi ayetteyse ekranda o ayet gösterilir.
+(function (root, factory) {
+  if (typeof module !== 'undefined' && module.exports) module.exports = factory();
+  else root.KuranTakip = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // Harekeleri, işaretleri kaldırır; Osmanlı (Uthmani) imlasını ses tanımanın yazdığı standart imlaya yaklaştırır
+  function arNorm(t) {
+    return String(t || '').normalize('NFC')
+      .replace(/([^\u0649\u06CC\u064A])\u0670/g, '$1\u0627') // küçük elif: standart yazımdaki elif (العلمين → العالمين)
+      .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u0640\u200A-\u200F\u2060\uFEFF]/g, '') // harekeler, işaretler, kelime içi boşluk/birleştiriciler
+      .replace(/[\u0671\u0622\u0623\u0625]/g, '\u0627').replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
+      .replace(/\u0624/g, '\u0648').replace(/\u0626/g, '\u064A')
+      .replace(/[\u06CC\u06D2]/g, '\u064A').replace(/\u06A9/g, '\u0643').replace(/[\u06C1\u06D5]/g, '\u0647')
+      .replace(/[^\u0621-\u064A\s]/g, ' ');
+  }
+  // Karşılaştırma için: boşluksuz, hemze ve uzatma farkları düzleştirilmiş harf dizisi
+  function letters(t) { return arNorm(t).replace(/\s+/g, '').replace(/\u0621/g, ''); }
+
+  // Q'nun, T[from..to) içindeki herhangi bir alt dizeyle en az düzenleme uzaklığı ve bittiği yer.
+  // at(i, cost): her bitiş yeri için çağrılır (parça parça en iyiyi bulmak için)
+  function bestMatch(T, Q, from, to, at) {
+    const n = Q.length;
+    let prev = new Array(n + 1), cur = new Array(n + 1);
+    for (let j = 0; j <= n; j++) prev[j] = j;
+    let cost = Infinity, end = -1;
+    for (let i = from; i < to; i++) {
+      const c = T.charCodeAt(i);
+      cur[0] = 0;
+      for (let j = 1; j <= n; j++) {
+        const sub = prev[j - 1] + (Q.charCodeAt(j - 1) === c ? 0 : 1);
+        cur[j] = Math.min(sub, prev[j] + 1, cur[j - 1] + 1);
+      }
+      if (at) at(i, cur[n]);
+      if (cur[n] < cost) { cost = cur[n]; end = i; }
+      const t = prev; prev = cur; cur = t;
+    }
+    return { cost, end };
+  }
+
+  class Takip {
+    // texts: sıradaki parçaların (besmele, ayetler) Arapça metni; onChange(i): ekrandaki parça değişti
+    constructor(texts, opts = {}) {
+      this.onChange = opts.onChange || (() => {});
+      this.now = opts.now || (() => Date.now());
+      this.parts = texts.map(letters);
+      this.off = [];
+      let T = '';
+      for (const p of this.parts) { this.off.push(T.length); T += p; }
+      this.off.push(T.length);
+      this.T = T;
+      this.cur = 0;
+      this.heard = '';   // kesinleşmiş duyulanlar (harf dizisi)
+      this.interim = '';
+      this.lastOk = this.now();
+      this.floor = 0;    // eşleşme bu harften önce aranmaz (elle geçişte / ileri gidildikçe)
+    }
+    partAt(pos) { let i = 0; while (i + 1 < this.parts.length && this.off[i + 1] <= pos) i++; return i; }
+    goto(i) {
+      this.cur = Math.max(0, Math.min(i, this.parts.length - 1));
+      this.heard = ''; this.interim = ''; this.floor = this.off[this.cur]; this.lastOk = this.now();
+    }
+    addFinal(text) { this.heard = (this.heard + letters(text)).slice(-400); this.interim = ''; return this._eval(); }
+    setInterim(text) { this.interim = letters(text); return this._eval(); }
+    // Yakındaki ayetlerde (okunanın biraz gerisinden 4 ayet ileriye) duyulan son L harfin en iyi yeri.
+    // İleri atladıkça küçük bir ceza: aynı ifade tekrar ediyorsa (Rahmân'daki nakarat) en yakındaki seçilir.
+    _near(Q, tol) {
+      const L = Q.length, from = Math.max(this.floor, this.off[this.cur] - 12), last = Math.min(this.parts.length - 1, this.cur + 4);
+      const best = new Map();
+      let pi = this.partAt(from);
+      bestMatch(this.T, Q, from, this.off[last + 1], (pos, c) => {
+        while (pi + 1 < this.parts.length && this.off[pi + 1] <= pos) pi++;
+        const b = best.get(pi);
+        if (!b || c < b.cost) best.set(pi, { cost: c, end: pos });
+      });
+      let r = null, score = Infinity;
+      for (const [i, b] of best) {
+        const ahead = Math.max(0, i - this.cur - 1), sc = b.cost + ahead * 0.08 * L;
+        if (sc < score && b.cost <= (ahead ? tol - 0.06 : tol) * L) { score = sc; r = b; }
+      }
+      return r;
+    }
+    _eval() {
+      const H = this.heard + this.interim;
+      if (H.length < 8) return this.cur;
+      // Önce uzun parça (güvenilir); uymazsa (arada duyulmayan kelimeler var) daha kısa son parçalar
+      let r = null;
+      for (const [L, tol] of [[32, 0.34], [20, 0.3], [14, 0.22]]) {
+        if (H.length < Math.min(L, 14)) break;
+        r = this._near(H.slice(-Math.min(L, H.length)), tol);
+        if (r) break;
+      }
+      if (!r && this.now() - this.lastOk > 12000 && H.length >= 20) {
+        // Uzun süredir eşleşme yok (imam atladı ya da takip kaçtı): bütün surede, daha sıkı ara
+        const Q = H.slice(-24), g = bestMatch(this.T, Q, 0, this.T.length);
+        if (g.end >= 0 && g.cost <= 0.22 * Q.length) r = g;
+      }
+      if (!r) return this.cur;
+      const L = 20;
+      this.lastOk = this.now();
+      let i = this.partAt(r.end);
+      // Parçanın ilk 2 harfi yeni ayet için yetmez (bir önceki ayetin sonuyla karışabilir)
+      if (i > this.cur && r.end - this.off[i] < 2) i = this.partAt(this.off[i] - 1);
+      if (i !== this.cur && (i > this.cur || r.cost <= 0.1 * L)) {
+        this.cur = i;
+        this.floor = Math.max(this.floor, this.off[i] - 12);
+        this.onChange(i);
+      }
+      return this.cur;
+    }
+  }
+  return { arNorm, letters, bestMatch, Takip };
+});
+</script>
 <script>// Kuran modu: İshak Danış'ın sesinden tilavet, ekranda ayet ayet Arapça ve mealler; cuma günleri otomatik okuma.
 // Veri: kuran/sureler.json (sure adları, ses zamanları) ve kuran/s/NNN.json (ayet metinleri) — bkz. tools/kuran/build-kuran.js
 // Ses: archive.org "ishak_danish" (her sure tek dosya). İndirilen her şey bu bilgisayarda (IndexedDB) saklanır; internet olmasa da okunur.
@@ -3459,6 +3579,11 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
 
   function sleep(ms) { return new Promise((r) => { waitTimer = setTimeout(r, ms); }); }
+  // Duraklatıldıysa devam edilene kadar bekle (parçalar arası boşlukta ya da baştaki 10 sn'de duraklatılabilir)
+  async function waitResume(token) {
+    while (run && run.token === token && run.paused) await new Promise((r) => setTimeout(r, 150));
+    return !!(run && run.token === token);
+  }
   async function playFrom(i) {
     const token = run && run.token;
     const g = run && run.segs[i];
@@ -3468,7 +3593,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (g.tip === 'kapanis' && g.sessiz) { // kapanış sesi yok: yazı bir süre ekranda kalır
       audio.pause();
       if (g.ara) await sleep(g.ara);
-      if (!run || run.token !== token) return;
+      if (!(await waitResume(token))) return;
+      run.playing = i;
       await show(g);
       silentTimer = setTimeout(() => { if (run && run.token === token) segDone(); }, g.son - g.bas);
       return;
@@ -3482,7 +3608,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       }
       audio.currentTime = g.bas / 1000;
       if (g.ara) await sleep(g.ara);
-      if (!run || run.token !== token) return;
+      if (!(await waitResume(token))) return;
+      run.playing = i;
       await audio.play();
       await show(g);
       preloadNext(i);
@@ -3541,7 +3668,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     App.broadcast(); App.persist(); App.notify();
     setStatus(`Okunacak ayetler gösteriliyor: ${S(f.s).ad} ${f.a}` + (f.s === l.s ? `–${l.a}` : ` – ${S(l.s).ad} ${l.a}`));
     await sleep(INTRO);
-    return !!(run && run.token === token);
+    return waitResume(token);
   }
   function stop(silent) {
     if (imam) imamStop(silent);
@@ -3570,8 +3697,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       run.paused = false;
       const k = K(); if (k.cur) { k.cur.startedAt = Date.now() - (k.pausedFrac || 0) * k.cur.dur; k.paused = false; }
       const g = run.segs[run.i];
-      if (g && !g.sessiz) audio.play().catch(() => {});
-      else if (g) silentTimer = setTimeout(segDone, (1 - (k.pausedFrac || 0)) * (g.son - g.bas));
+      if (g && !g.sessiz && run.playing === run.i) audio.play().catch(() => {}); // başlamamış parçayı playFrom başlatır
+      else if (g && run.playing === run.i) silentTimer = setTimeout(segDone, (1 - (k.pausedFrac || 0)) * (g.son - g.bas));
     } else {
       run.paused = true;
       clearTimeout(silentTimer);
@@ -3625,13 +3752,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   // Hutbedeki takipçi (js/tracker.js) kullanılır; Arapça harekeler ve Osmanlı imlası farkları düzleştirilir.
   let imam = null;
   const SRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  function arNorm(t) {
-    return String(t || '').normalize('NFC')
-      .replace(/([^\u0649\u06CC\u064A])\u0670/g, '$1\u0627') // Osmanlı imlasındaki küçük elif: standart yazımdaki elif (العلمين → العالمين)
-      .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u0640\u200A-\u200F\u2060\uFEFF]/g, '') // harekeler, işaretler, kelime içi boşluk/birleştiriciler
-      .replace(/[\u0671\u0622\u0623\u0625]/g, '\u0627').replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
-      .replace(/\u0624/g, '\u0648').replace(/\u0626/g, '\u064A').replace(/[\u06CC\u06D2]/g, '\u064A').replace(/\u06A9/g, '\u0643').replace(/[\u06C1\u06D5]/g, '\u0647').replace(/[^\u0621-\u064A\s]/g, ' ');
-  }
+  const arNorm = KuranTakip.arNorm;
   async function imamStart() {
     if (run && run.oto) { App.toast('Cuma okuması sürüyor; önce durdurun.'); return; }
     if (!SRec) { App.toast('Bu tarayıcı ses tanımayı desteklemiyor. Google Chrome kullanın.'); return; }
@@ -3642,8 +3763,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const d = await sure(s), list = [], texts = [];
     if (a === 1 && s !== 1 && s !== 9) { list.push({ tip: 'besmele', s, a: 0, dosya: s, bas: 0, son: (S.b ? S.b[1] - S.b[0] : 5000) }); texts.push(M.besmele.ar); }
     for (let k = a; k <= S.ayet; k++) { const v = S.v[k - 1]; list.push({ tip: 'ayet', s, a: k, bas: 0, son: v ? v[1] - v[0] : 10000 }); texts.push(d.ar[k - 1]); }
-    const tracker = new HutbeTracker.Tracker({ onChange: (i) => { if (imam && imam.tracker === tracker) imamShow(i); } });
-    tracker.setSentences(texts.map(arNorm), 0);
+    // Harf harf takip (js/kuran-takip.js): ses tanımanın kelime bölme hatalarından etkilenmez
+    const tracker = new KuranTakip.Takip(texts, { onChange: (i) => { if (imam && imam.tracker === tracker) imamShow(i); } });
     const rec = new SRec();
     rec.lang = 'ar-SA'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
     imam = { list, i: 0, tracker, rec, heard: '' };
@@ -3653,9 +3774,9 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       let interim = '';
       for (let k = e.resultIndex; k < e.results.length; k++) {
         const r = e.results[k];
-        if (r.isFinal) tracker.addFinal(arNorm(r[0].transcript)); else interim += r[0].transcript + ' ';
+        if (r.isFinal) tracker.addFinal(r[0].transcript); else interim += r[0].transcript + ' ';
       }
-      tracker.setInterim(arNorm(interim));
+      tracker.setInterim(interim);
       me.heard = (interim || e.results[e.results.length - 1][0].transcript).trim().slice(-80);
       setStatus(statusText());
     };
@@ -3924,9 +4045,12 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const b = $('#kPlay');
     if (b) b.textContent = !run ? '▶ Okut' : run.paused ? '▶ Devam' : '❚❚ Duraklat';
   }
+  // Telefon kumandası: seçili surenin ayetleri (Türkçe meal), okunan ayet işaretli; ayete dokununca oradan okunur
   function view() {
-    const c = K().cur;
-    return { rows: [], cur: 0, title: c ? `${c.sureAd} ${c.tip === 'ayet' ? c.a + '. ayet' : ''}` : 'Kuran' };
+    const c = K().cur, n = K().sel || +($('#kSure') && $('#kSure').value) || 1, d = SURE.get(n);
+    const rows = d ? d.tr.map((x, i) => `${i + 1}. ${meal(d.tr, i + 1).t || ''}`) : [];
+    const cur = c && c.tip === 'ayet' && c.s === n ? c.a - 1 : Math.max(0, (+($('#kAyet') && $('#kAyet').value) || 1) - 1);
+    return { rows, cur, title: c ? `${c.sureAd} ${c.tip === 'ayet' ? c.a + '. ayet' : c.tip === 'bilgi' ? '· okunacak ayetler' : ''}` : 'Kuran' };
   }
   $('#kSure').addEventListener('change', () => { K().sel = +$('#kSure').value; $('#kAyet').value = '1'; App.persist(); renderList(); });
   $('#kAyet').addEventListener('change', markList);
@@ -3984,6 +4108,9 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (allJob) return;
     const keys = (await dbKeys('ses')).filter((k) => typeof k === 'number');
     el.textContent = `${keys.length} / 114 sure bu bilgisayarda kayıtlı` + (keys.length < 114 ? ' (önümüzdeki cumaların sesleri kendiliğinden indirilir)' : '');
+    const pages = (await dbKeys('veri')).filter((k) => /^m\d+$/.test(String(k))).length;
+    const btn = $('#kIndir');
+    if (btn) { const all = keys.length >= 114 && pages >= 605; btn.textContent = all ? '✓ Tüm sureler bu bilgisayarda' : `⬇ Tüm sureleri indir (${keys.length}/114)`; btn.disabled = all; }
   }
   let allJob = null;
   $('#koIndir').onclick = async () => {
@@ -3991,20 +4118,23 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     allJob = (async () => {
       for (let n = 1; n <= 114; n++) {
         $('#koSes').textContent = `Tüm Kur'an indiriliyor: ${n} / 114 (${sureAd(n)})`;
+        if (!run && !imam) setStatus(`Tüm sureler indiriliyor: ${n} / 114 (${sureAd(n)})`);
         try { await sesBlob(n, true); } catch (e) { $('#koSes').textContent = `İndirme durdu (${sureAd(n)}): internet bağlantısını kontrol edin.`; allJob = null; return; }
       }
       for (let p = 2; p <= 606; p++) {
-        if (p % 10 === 0) $('#koSes').textContent = `Mushaf sayfaları indiriliyor: ${p} / 606`;
+        if (p % 10 === 0) { $('#koSes').textContent = `Mushaf sayfaları indiriliyor: ${p} / 606`; if (!run && !imam) setStatus($('#koSes').textContent); }
         try { await pageBlob(p); } catch (e) { $('#koSes').textContent = 'İndirme durdu (mushaf sayfaları): internet bağlantısını kontrol edin.'; allJob = null; return; }
       }
       allJob = null;
       renderSettingsDl();
+      if (!run && !imam) setStatus("Tüm Kur'an bu bilgisayarda: internetsiz de okunur");
       App.toast("Tüm Kur'an bu bilgisayara indirildi");
     })();
   };
   $('#koOto').onchange = () => { ayar.oto = $('#koOto').checked; saveAyar(); };
   $('#kOto').onchange = () => { ayar.oto = $('#kOto').checked; saveAyar(); App.toast(ayar.oto ? 'Cuma otomatik okuması açık' : 'Cuma otomatik okuması kapalı'); };
   $('#kImam').onclick = () => (imam ? imamStop() : imamStart());
+  $('#kIndir').onclick = () => { if (allJob) { App.toast('İndirme sürüyor'); return; } $('#koIndir').click(); };
   const timeOk = (v) => /^\d{2}:\d{2}$/.test(v);
   $('#koBas').onchange = () => { if (timeOk($('#koBas').value)) { ayar.bas = $('#koBas').value; saveAyar(); } };
   $('#koBit').onchange = () => { if (timeOk($('#koBit').value)) { ayar.bit = $('#koBit').value; saveAyar(); } };
