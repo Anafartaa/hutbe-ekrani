@@ -3136,7 +3136,11 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function plan(meta, pos, windowMs, opt = {}) {
     if (!valid(meta, pos)) pos = { s: 2, a: 1 };
     const segs = [];
-    const add = (g) => { const last = segs[segs.length - 1]; g.ara = last && !contiguous(last, g) ? FILE_GAP : 0; segs.push(g); };
+    // Aynı dosyada önceki parçanın sonu ile bu parçanın başı arasında kısa boşluk ya da bindirme varsa (ör. besmele ile
+    // 1. ayet arası) ses atlanmasın/tekrarlanmasın: parça önceki parçanın bittiği yerden başlar. Aksi hâlde aradaki ses
+    // (ör. Bakara 1'de "Elif") hiç çalınmazdı.
+    const bitisik = (last, g) => { if (last && last.dosya === g.dosya && g.dosya !== 'kapanis' && g.bas !== last.son && Math.abs(g.bas - last.son) < 4000 && last.son < g.son) g.bas = last.son; return g; };
+    const add = (g) => { const last = segs[segs.length - 1]; bitisik(last, g); g.ara = last && !contiguous(last, g) ? FILE_GAP : 0; segs.push(g); };
     const withClose = opt.kapanis !== false;
     const closeMs = withClose ? CLOSE_GAP + (opt.kapanisMs > 0 ? opt.kapanisMs : SILENT_CLOSE) : 0;
     const b = openingBesmele(meta, pos);
@@ -3152,7 +3156,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       }
       extra.push(ayetSeg(meta, p));
       let prevSeg = segs[segs.length - 1], cost = 0;
-      for (const g of extra) { cost += g.son - g.bas + (prevSeg && !contiguous(prevSeg, g) ? FILE_GAP : 0); prevSeg = g; }
+      for (const g of extra) { bitisik(prevSeg, g); cost += g.son - g.bas + (prevSeg && !contiguous(prevSeg, g) ? FILE_GAP : 0); prevSeg = g; }
       if (total + cost + closeMs > windowMs) break;
       extra.forEach(add);
       total += cost;
