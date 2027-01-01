@@ -3743,6 +3743,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     updatePlayBtn();
     setStatus('');
     if (was && was.onDone && !silent) was.onDone(false, was.lastRead);
+    if (!silent) onizle();
   }
   function finish(ok) {
     const r = run;
@@ -3751,7 +3752,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     audio.pause();
     updatePlayBtn();
     setStatus(ok ? 'Tilavet bitti' : statusText());
-    if (r && r.onDone) r.onDone(ok, r.lastRead); else setTimeout(() => { if (!run) { K().cur = null; App.broadcast(); App.persist(); } }, 4000);
+    if (r && r.onDone) r.onDone(ok, r.lastRead); else setTimeout(() => { if (!run) { K().cur = null; App.broadcast(); App.persist(); onizle(); } }, 4000);
   }
   function pause() {
     if (!run) return;
@@ -3792,7 +3793,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     }
     const inp = $('#kAyet');
     inp.value = String(Math.max(1, (+inp.value || 1) + d));
-    markList();
+    markList(); onizle();
   }
   function go(i) { // listeden ayete tıklandı (0'dan)
     const s = +$('#kSure').value || 1;
@@ -3872,7 +3873,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     imam = null;
     if (was) { try { was.rec.onend = null; was.rec.abort(); } catch (e) { /* yok say */ } }
     updateImamBtn();
-    if (was && !silent) { K().cur = null; App.broadcast(); App.persist(); setStatus(''); markList(); }
+    if (was && !silent) { K().cur = null; App.broadcast(); App.persist(); setStatus(''); markList(); onizle(); }
   }
   function updateImamBtn() {
     const b = $('#kImam');
@@ -4105,6 +4106,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     }
     markList();
     header();
+    onizle();
   }
   function markList() {
     const c = K().cur, s = +($('#kSure') && $('#kSure').value) || 1;
@@ -4142,7 +4144,29 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   // seçilen haftanın "okunacak ayetler" kartı, başka yer seçilince projeksiyondan kalkar
   function haftaKartiKaldir() {
     const c = K().cur;
-    if (!run && !imam && c && c.tip === 'bilgi' && c.hafta) { K().cur = null; K().paused = false; haftaNo = 0; if ($('#kHafta')) $('#kHafta').value = ''; App.broadcast(); App.persist(); setStatus(''); }
+    if (!run && !imam && c && c.tip === 'bilgi' && c.hafta) { haftaNo = 0; if ($('#kHafta')) $('#kHafta').value = ''; setStatus(''); }
+    onizle();
+  }
+  // Okuma yokken projeksiyonda seçili yerin "okunacak ayetler" kartı durur (seçili hafta ya da sure, seçili ayetten sonuna)
+  let onizleJob = 0;
+  async function onizle() {
+    if (state().mode !== 'kuran' || run || imam) return;
+    const job = ++onizleJob;
+    const M = await meta().catch(() => null);
+    if (!M || job !== onizleJob || state().mode !== 'kuran' || run || imam) return;
+    const hf = haftaSecili();
+    let c;
+    if (hf) { c = bilgiKart(M, hf.segs.filter((g) => g.tip === 'ayet'), 3600000); c.hafta = hf.no; }
+    else {
+      const s = +$('#kSure').value || K().sel || 1, S = M.sureler[s - 1];
+      const a = Math.max(1, Math.min(+$('#kAyet').value || 1, S.ayet));
+      c = bilgiKart(M, [{ s, a }, { s, a: S.ayet }], 3600000); c.n = S.ayet - a + 1;
+    }
+    c.onizleme = true;
+    const o = K().cur;
+    if (o && o.tip === 'bilgi' && o.onizleme && o.hafta === c.hafta && o.from.s === c.from.s && o.from.a === c.from.a && o.to.a === c.to.a) return;
+    K().cur = c; K().paused = true; K().pausedFrac = 0;
+    App.broadcast(); App.persist(); App.notify(); header();
   }
   $('#kAyet').addEventListener('change', () => { if (!haftaSecili()) haftaKartiKaldir(); markList(); });
   $('#kPlay').onclick = () => okut();
@@ -4199,9 +4223,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     // okunacak yer projeksiyonda kalır; ▶ Okut / 🎙 İmam okuyor / Enter ile başlanır
     if (state().mode !== 'kuran') App.setMode('kuran');
     if (state().blank) App.blank(false);
-    const c = bilgiKart(M, pl.segs.filter((g) => g.tip === 'ayet'), 3600000);
-    c.hafta = pl.no; K().cur = c; K().paused = true; K().pausedFrac = 0;
-    App.broadcast(); App.persist(); App.notify();
+    await onizle();
     setStatus(haftaYazi(M, pl) + ' projeksiyonda · ▶ Okut, 🎙 İmam okuyor ya da Enter');
   });
 
