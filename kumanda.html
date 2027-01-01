@@ -274,22 +274,70 @@ window.HUTBE_KILIT = false;
     const down = () => { if (c !== client) return; connected = false; if (!offlineSince) offlineSince = Date.now(); render(); };
     c.on('close', down);
     c.on('offline', down);
+    // İmza kontrolü eşzamansız: mesajlar geliş sırasıyla işlensin
     c.on('message', (topic, payload) => {
-      if (c !== client) return;
-      let d;
-      try { d = JSON.parse(String(payload)); } catch (e) { return; }
-      lastMsgAt = Date.now();
-      if (topic.endsWith('/rows') && Array.isArray(d)) { rows = d.map((x) => String(x)); renderList(); render(); return; }
-      if (topic.endsWith('/status') && d && typeof d === 'object') {
-        if (Number.isFinite(d.beat) && d.online !== false) { const off = d.beat - Date.now(); clockOff = Math.abs(off) > 60000 ? off : 0; }
-        // Basılan düğmenin onayı gelene kadar (en çok 1,5 sn) telefonun kendi tahmini ekranda kalsın, geri sıçramasın
-        if (Date.now() < pendingUntil && st && d.cur !== st.cur && d.rev === st.prevRev) return;
-        st = d;
-        pendingUntil = 0;
-        pmCheck();
-        render();
-      }
+      const raw = String(payload);
+      inQ = inQ.then(() => onMsg(c, topic, raw)).catch(() => {});
     });
+  }
+  // Bilgisayar status mesajını QR koddaki anahtarla imzalar (sonda ,"sig":"…"); cümlelerin (rows) imzası status'ta (rsig).
+  // Bu odada bir kez imzalı durum görüldüyse bundan sonra imzasız ya da yanlış imzalı durum yok sayılır
+  // (yalnızca "bilgisayar kapalı" bildirimi imzasız gelebilir: sunucu bunu bilgisayar düşünce kendisi yayınlar).
+  // İmzasız durum, yalnızca bu odada hiç imzalı durum görülmediyse kabul edilir (eski sürüm bilgisayar).
+  const SIG_RE = /,"sig":"([0-9a-f]{64})"\}$/;
+  const SIGN_KEY = 'hutbe-kumanda.imza';
+  let signedBeat = 0; // bu odada kabul edilen en son imzalı durumun zamanı (bilgisayarın saati)
+  try { signedBeat = +(JSON.parse(localStorage.getItem(SIGN_KEY) || '{}') || {})[room] || 0; } catch (e) { signedBeat = 0; }
+  let savedBeatAt = 0;
+  function markSigned(b) {
+    signedBeat = Math.max(signedBeat, b);
+    if (Date.now() - savedBeatAt < 5000) return;
+    savedBeatAt = Date.now();
+    try { const o = JSON.parse(localStorage.getItem(SIGN_KEY) || '{}') || {}; o[room] = signedBeat; localStorage.setItem(SIGN_KEY, JSON.stringify(o)); } catch (e) { /* kayıt yok */ }
+  }
+  let inQ = Promise.resolve();
+  // Gelen son birkaç cümle listesi saklanır: araya sahte bir liste girse de doğrusu status'taki imzayla bulunur
+  let rowsCand = [], rowsUsed = null;
+  async function useRows() {
+    for (let k = rowsCand.length - 1; k >= 0; k--) {
+      const raw = rowsCand[k];
+      if (raw === rowsUsed) return;
+      if (signedBeat && !(st && typeof st.rsig === 'string' && await hmacOk('rows|' + raw, st.rsig))) continue; // imzası status'la gelir
+      rowsUsed = raw;
+      rowsCand = rowsCand.slice(k);
+      rows = JSON.parse(raw).map((x) => String(x));
+      renderList(); render();
+      return;
+    }
+  }
+  async function onMsg(c, topic, raw) {
+    if (c !== client) return;
+    let d;
+    try { d = JSON.parse(raw); } catch (e) { return; }
+    if (topic.endsWith('/rows')) { if (!Array.isArray(d)) return; lastMsgAt = Date.now(); rowsCand = rowsCand.concat(raw).slice(-5); return useRows(); }
+    if (!topic.endsWith('/status') || !d || typeof d !== 'object') return;
+    const m = raw.match(SIG_RE);
+    if (m) {
+      if (!Number.isFinite(d.beat) || !(await hmacOk('status|' + raw.slice(0, m.index) + '}', m[1]))) return; // sahte
+      // Yakalanmış eski bir durumun yeniden gönderilmesine karşı: bilinen son durumdan eski olamaz.
+      // Bilinen son durum telefonun saatine göre 2 dk'dan fazla ilerideyse (bilgisayarın ileri giden saati düzeltildi)
+      // telefonun saatine 2 dk yakın olan durum yine kabul edilir.
+      if (d.beat < signedBeat && !(signedBeat > Date.now() + 120000 && Math.abs(d.beat - Date.now()) < 120000)) return;
+      if (c !== client) return;
+      markSigned(d.beat);
+      if (d.online !== false) { const off = d.beat - Date.now(); clockOff = Math.abs(off) > 60000 ? off : 0; }
+    } else if (d.online !== false) {
+      if (signedBeat) return; // imzasız durum: yok say
+      if (Number.isFinite(d.beat)) { const off = d.beat - Date.now(); clockOff = Math.abs(off) > 60000 ? off : 0; }
+    } else d = { online: false };
+    lastMsgAt = Date.now();
+    // Basılan düğmenin onayı gelene kadar (en çok 1,5 sn) telefonun kendi tahmini ekranda kalsın, geri sıçramasın
+    if (Date.now() < pendingUntil && st && d.cur !== st.cur && d.rev === st.prevRev) return;
+    st = d;
+    pendingUntil = 0;
+    await useRows();
+    pmCheck();
+    render();
   }
   // Bu telefonun kimliği: ana kumandadaki "Sesi kim dinlesin?" listesinde bu adla görünür
   const PSR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -323,7 +371,14 @@ window.HUTBE_KILIT = false;
     // Bağlı ama bilgisayardan haber yok (bilgisayarın bu sunucuyla bağlantısı kopmuş olabilir)
     if (connected && st && st.online !== false && Date.now() - lastMsgAt > 25000) switchBroker();
   }, 2000);
-  function beat() { if (client && connected) client.publish(base + 'phone', JSON.stringify({ t: Date.now(), dev: me.id, name: myName, mic: PSR ? 1 : 0 })); }
+  // "Buradayım" mesajı da imzalıdır: bilgisayar imzasız olanı yok sayar
+  function beat() {
+    if (!client || !connected || !window.crypto || !crypto.subtle) return;
+    const body = JSON.stringify({ t: Date.now() + clockOff, dev: me.id, name: myName, mic: PSR ? 1 : 0 });
+    outQ = outQ.then(() => signKey()).then((k) => crypto.subtle.sign('HMAC', k, new TextEncoder().encode('phone|' + body)))
+      .then((sig) => { if (client && connected) client.publish(base + 'phone', body.slice(0, -1) + ',"sig":"' + hex(sig) + '"}'); })
+      .catch(() => {});
+  }
   setInterval(beat, 8000);
   setInterval(render, 3000);
 
@@ -331,8 +386,12 @@ window.HUTBE_KILIT = false;
   let keyP = null;
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
   function signKey() {
-    if (!keyP) keyP = crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    if (!keyP) keyP = crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
     return keyP;
+  }
+  async function hmacOk(text, sig) {
+    if (typeof sig !== 'string' || !/^[0-9a-f]{64}$/.test(sig) || !window.crypto || !crypto.subtle) return false;
+    try { return await crypto.subtle.verify('HMAC', await signKey(), new Uint8Array(sig.match(/../g).map((h) => parseInt(h, 16))), new TextEncoder().encode(text)); } catch (e) { return false; }
   }
   let outQ = Promise.resolve();
   function send(cmd, extra, quiet) {

@@ -3494,8 +3494,10 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
         const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
         const cx = cv.getContext('2d');
         cx.drawImage(bmp, Math.round((left - x0) * f), Math.round((l * P + IN) * f), w, h, 0, 0, w, h);
+        // ink: krem zeminden (254,249,218) belirgin ayrılan her piksel; ince açık kırmızı durak işaretleri ve harekeler de sayılır
+        // (yalnızca koyu mürekkep sayılınca kesim bu işaretlerin ortasından geçiyordu)
         const px = cx.getImageData(0, 0, w, h).data, ink = new Uint16Array(w);
-        for (let x = 0; x < w; x++) for (let y = 3; y < h - 3; y++) { const o = (y * w + x) * 4; if (px[o] + px[o + 1] + px[o + 2] < 450) ink[x]++; }
+        for (let x = 0; x < w; x++) for (let y = 3; y < h - 3; y++) { const o = (y * w + x) * 4; if (px[o] + px[o + 1] + px[o + 2] < 640 || Math.min(px[o], px[o + 1], px[o + 2]) < 185) ink[x]++; }
         let lo = 0, hi = w; while (lo < w && !ink[lo]) lo++; while (hi > lo && !ink[hi - 1]) hi--;
         // kesim noktaları (sağdan sola)
         const sp = ((B && B[p] && B[p][l]) || []).map((x) => Math.round((x - left) * f)).filter((x) => x > lo + 6 && x < hi - 6);
@@ -3539,10 +3541,14 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function sesBlob(n, quiet) {
     if (downloading.has(n)) return downloading.get(n);
     const job = (async () => {
-      const have = await dbGet('ses', n);
-      if (have && have.size > 20000) return have;
+      // Bazı surelerin sesi başka dosyadan gelir (sureler.json'da url; ör. Ahzâb'ın tam kaydı). Kayıtlı ses başka adresten
+      // indirilmişse (eski, eksik dosya) yenisi indirilir: zamanlar yeni dosyaya göredir.
       const M = await meta();
-      const r = await fetch(M.ses.replace('{sss}', pad3(n)));
+      const S = M.sureler && M.sureler[n - 1];
+      const url = (S && S.url) || M.ses.replace('{sss}', pad3(n));
+      const have = await dbGet('ses', n);
+      if (have && have.size > 20000 && ((await dbGet('ses', 'u' + n)) || M.ses.replace('{sss}', pad3(n))) === url) return have;
+      const r = await fetch(url);
       if (!r.ok) throw new Error('ses ' + r.status);
       const total = +r.headers.get('content-length') || 0;
       const chunks = [];
@@ -3559,6 +3565,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       const blob = new Blob(chunks, { type: 'audio/mpeg' });
       if (blob.size < 20000 || (total && blob.size < total)) throw new Error('eksik indirme');
       await dbPut('ses', n, blob).catch(() => {});
+      await dbPut('ses', 'u' + n, url).catch(() => {});
       return blob;
     })();
     downloading.set(n, job);
@@ -3601,15 +3608,18 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     return (g.tip === 'ayet' ? `${sureAd(g.s)} ${g.a}. ayet okunuyor` : g.tip === 'besmele' ? 'Besmele' : 'Sadakallahulazîm') + tail;
   }
 
+  // show() sırası: beklerken (görüntü işleme uzun sürebilir) durdurulduysa ya da daha yeni bir show() geldiyse eskisi ekrana yazmaz
+  let showSeq = 0;
   async function show(g, offsetMs = 0) {
+    const my = ++showSeq, gec = () => my === showSeq && !!(run || imam);
     const M = await meta();
     const S = M.sureler[g.s - 1];
     let c;
     if (g.tip === 'ayet') {
-      const d = await sure(g.s);
-      c = { tip: 'ayet', s: g.s, a: g.a, sureAd: (S.adl && S.adl.tr) || S.ad, arAd: S.arAd, ar: d.ar[g.a - 1], g: {} };
+      const d = await sure(g.s).catch(() => null); // metin indirilemediyse (internet yok) okuma sürer: mushaf görüntüsüyle gösterilir
+      c = { tip: 'ayet', s: g.s, a: g.a, sureAd: (S.adl && S.adl.tr) || S.ad, arAd: S.arAd, ar: d ? d.ar[g.a - 1] : '', g: {} };
       for (const l of ['tr', 'mn', 'en', 'kk']) {
-        if (!d[l]) continue;
+        if (!d || !d[l]) continue;
         const m = l === 'en' ? { t: d.en[g.a - 1], g: null } : meal(d[l], g.a);
         c[l] = m.t; if (m.g) c.g[l] = m.g;
       }
@@ -3618,6 +3628,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       c = Object.assign({ tip: g.tip, s: g.s, a: g.a, sureAd: (S.adl && S.adl.tr) || S.ad, arAd: S.arAd }, t);
     }
     try { c.img = await lineImages(g); } catch (e) { c.img = null; } // görüntü yoksa yazıyla gösterilir
+    if (!gec()) return;
     c.startedAt = Date.now() - offsetMs;
     c.dur = Math.max(1, g.son - g.bas);
     const k = K();
@@ -3641,41 +3652,105 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     while (run && run.token === token && run.paused) await new Promise((r) => setTimeout(r, 150));
     return !!(run && run.token === token);
   }
+  // Cuma okuması gecikirse (yavaş bilgisayar, dosya açılışları) bitiş saati geçilmesin: gecikme kadar ayet
+  // okumanın SONUNDAN bırakılır, kapanış yine okunur. i: sıradaki parça. Sıradaki parça da bırakılmalıysa 'kapanis' döner.
+  function kisalt(i) {
+    if (!run || !run.oto || run.t0 == null || !run.at) return false;
+    const g = run.segs[i];
+    if (!g || (g.tip !== 'ayet' && g.tip !== 'besmele')) return false;
+    const bitis = App.trueNow() - Date.now() + Math.max(Date.now(), run.t0 + run.at[i]) + (run.toplam - run.at[i]);
+    const fazla = bitis - (run.endAt - 2000); // 2 sn güvenlik payı (kapanışın açılış gecikmesi önceden bilinemez)
+    if (fazla <= 0) return false;
+    const k = run.segs.findIndex((x) => x.tip === 'kapanis');
+    if (k < 0) return false;
+    let j = k - 1, cik = 0;
+    while (j >= i && cik < fazla) { cik += run.segs[j].son - run.segs[j].bas + (run.segs[j].ara || 0); j--; }
+    while (j >= i && run.segs[j].tip === 'besmele') { j--; } // ayetsiz kalan sure besmelesi de bırakılır
+    const kalan = run.segs.slice(k);
+    run.segs = run.segs.slice(0, j + 1).concat(kalan);
+    run.at = []; let t = 0;
+    run.segs.forEach((x, n) => { t += x.ara || 0; run.at[n] = t; t += x.son - x.bas; });
+    run.toplam = t;
+    const son = run.segs.filter((x) => x.tip === 'ayet').pop();
+    App.toast('Bitiş saatine yetişmek için son ' + Math.round(cik / 1000) + ' sn\'lik ayetler bırakıldı' + (son ? ` (okuma ${sureAd(son.s)} ${son.a}. ayette bitecek)` : ''));
+    return j < i ? 'kapanis' : false;
+  }
+  function kapanisa() {
+    const k = run.segs.findIndex((x) => x.tip === 'kapanis');
+    if (k > 0) playFrom(k); else finish(true);
+  }
+  // Parçanın çizelgedeki başlama anına kadar bekle (dosya açılırken geçen süre boşluktan düşülür)
+  async function bekle(i, g) {
+    if (run.t0 == null || !run.at) { if (g.ara) await sleep(g.ara); return; }
+    const w = run.t0 + run.at[i] - Date.now();
+    if (w > 0) await sleep(Math.min(w, (g.ara || 0) + 1500));
+  }
   async function playFrom(i) {
     const token = run && run.token;
     const g = run && run.segs[i];
     if (!g) return finish(true);
-    run.i = i;
+    if (kisalt(i) === 'kapanis') return kapanisa();
+    // Her çağrının sıra numarası: beklerken (boşluk, dosya açılışı) ileri/geri ile yeni bir playFrom başladıysa eskisi sessizce çekilir
+    const seq = run.seq = (run.seq || 0) + 1;
+    const gecerli = () => !!(run && run.token === token && run.seq === seq);
+    run.i = i; run.basladi = true;
     clearTimeout(silentTimer);
     if (g.tip === 'kapanis' && g.sessiz) { // kapanış sesi yok: yazı bir süre ekranda kalır
       audio.pause();
-      if (g.ara) await sleep(g.ara);
-      if (!(await waitResume(token))) return;
+      await bekle(i, g);
+      if (!(await waitResume(token)) || !gecerli()) return;
       run.playing = i;
       await show(g);
-      silentTimer = setTimeout(() => { if (run && run.token === token) segDone(); }, g.son - g.bas);
+      if (!gecerli()) return;
+      silentTimer = setTimeout(() => { if (gecerli()) segDone(); }, g.son - g.bas);
       return;
     }
     try {
       const src = await srcFor(g.dosya);
-      if (!run || run.token !== token) return;
+      if (!gecerli()) return;
       if (audio.dataset.src !== String(g.dosya)) {
         audio.src = src; audio.dataset.src = String(g.dosya);
         await new Promise((res, rej) => { audio.onloadedmetadata = res; audio.onerror = () => rej(new Error('ses açılamadı')); });
+        if (!gecerli()) return;
       }
       audio.currentTime = g.bas / 1000;
-      if (g.ara) await sleep(g.ara);
-      if (!(await waitResume(token))) return;
+      await bekle(i, g);
+      if (!(await waitResume(token)) || !gecerli()) return;
       run.playing = i;
-      await audio.play();
+      try { await audio.play(); }
+      catch (e) {
+        if (!gecerli()) return;
+        // Ses açılırken Duraklat'a basıldı: tarayıcı play()'i AbortError ile keser. Okuma bitmez; Devam sesi başlatır.
+        if (e && e.name === 'AbortError') { if (!run.paused) audio.play().catch(() => {}); }
+        else if (!e || e.name !== 'NotAllowedError') throw e;
+        else {
+          // Tarayıcı tıklanmadan ses çalmayı engelledi (Chrome kısayolla açılmamış): bir tıklama beklenir, okuma oradan sürer
+          setStatus('Tarayıcı sesi engelledi: başlatmak için sayfaya bir kez tıklayın (ya da bir tuşa basın)', true);
+          App.toast('Kuran sesi için ekrana bir kez tıklayın');
+          await tiklamaBekle(token);
+          if (!gecerli()) return;
+          if (run.t0 != null) run.t0 = Date.now() - run.at[i];
+          return playFrom(i);
+        }
+      }
+      if (!gecerli()) return;
       await show(g);
-      preloadNext(i);
+      if (gecerli()) preloadNext(i);
     } catch (e) {
-      if (!run || run.token !== token) return;
+      if (!gecerli()) return;
       setStatus('Ses çalınamadı: ' + (navigator.onLine ? 'dosya açılamadı' : 'internet yok ve bu sure bilgisayarda kayıtlı değil'), true);
       App.toast('Kuran sesi çalınamadı' + (navigator.onLine ? '' : ' (internet yok, ses bu bilgisayarda kayıtlı değil)'));
       finish(false);
     }
+  }
+  function tiklamaBekle(token) {
+    return new Promise((res) => {
+      const bitti = () => { document.removeEventListener('pointerdown', bitti, true); document.removeEventListener('keydown', bitti, true); window.removeEventListener('message', msj); clearInterval(iv); res(); };
+      const msj = (e) => { if (e.data && (e.data.type === 'key' || e.data.type === 'nav')) bitti(); };
+      document.addEventListener('pointerdown', bitti, true); document.addEventListener('keydown', bitti, true); window.addEventListener('message', msj);
+      // projeksiyon çerçevesine tıklanması da sayfayı etkinleştirir
+      const iv = setInterval(() => { if ((navigator.userActivation && navigator.userActivation.isActive) || !run || run.token !== token) bitti(); }, 300);
+    });
   }
   // Sonraki sureyi şimdiden indir (sure geçişinde beklenmesin)
   function preloadNext(i) {
@@ -3683,12 +3758,12 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (next) sesBlob(next.dosya, true).catch(() => {});
   }
   function tick() {
+    // Cuma okuması: ezan saatine taşmasın (bitişten 20 sn sonra her durumda durur: duraklatılmış, baştaki kartta ya da ses takılmış olsa da)
+    if (run && run.oto && run.endAt && App.trueNow() > run.endAt + 20000) { App.toast('Bitiş saati geçti; okuma durduruldu.'); finish(false); return; }
     if (!run || run.paused) return;
     const g = run.segs[run.i];
     if (!g || g.sessiz || audio.paused) return;
     if (audio.currentTime * 1000 >= g.son - 35) segDone();
-    // Cuma okuması: ezan saatine taşmasın (bitişten 20 sn sonra her durumda durur)
-    if (run && run.oto && App.trueNow() > run.endAt + 20000) { App.toast('Bitiş saati geçti; okuma durduruldu.'); finish(true); }
   }
   function segDone() {
     if (!run) return;
@@ -3696,6 +3771,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (g.tip === 'ayet') run.lastRead = { s: g.s, a: g.a };
     if (run.oto && g.tip === 'ayet') savePos(P.nextPos(META, { s: g.s, a: g.a }));
     if (!nx) { audio.pause(); return finish(true); }
+    if (kisalt(run.i + 1) === 'kapanis') { audio.pause(); return kapanisa(); }
     if (P.contiguous(g, nx) && !audio.paused) { run.i++; run.playing = run.i; show(nx, Math.max(0, audio.currentTime * 1000 - nx.bas)); return; }
     audio.pause();
     playFrom(run.i + 1);
@@ -3710,7 +3786,13 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (state().mode !== 'kuran') App.setMode('kuran');
     if (state().blank) App.blank(false);
     updatePlayBtn();
-    intro(segs, { atla: opt.atla }).then((ok) => { if (ok) playFrom(0); });
+    // Zaman çizelgesi: her parçanın sesinin başlaması gereken an (okuma başından, ms). Dosya açılırken geçen süre
+    // parçalar arasındaki boşluktan düşülür; böylece küçük gecikmeler birikip bitişi kaydırmaz.
+    run.at = []; let t = 0;
+    segs.forEach((g, i) => { t += g.ara || 0; run.at[i] = t; t += g.son - g.bas; });
+    run.toplam = t;
+    const token = run.token;
+    intro(segs, { atla: opt.atla }).then((ok) => { if (ok && run && run.token === token && !run.basladi) { run.t0 = Date.now(); playFrom(0); } });
   }
   // Okumadan önce 10 sn: nereden nereye okunacağı ekranda gösterilir
   function bilgiKart(M, ay, dur) {
@@ -3734,6 +3816,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   function stop(silent) {
     if (imam) imamStop(silent);
+    showSeq++; // yarıda kalan show() ekrana ayet koymasın
     clearTimeout(waitTimer); clearTimeout(silentTimer);
     const was = run;
     run = null;
@@ -3747,7 +3830,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   function finish(ok) {
     const r = run;
-    run = null;
+    run = null; showSeq++;
     clearTimeout(silentTimer);
     audio.pause();
     updatePlayBtn();
@@ -3758,12 +3841,13 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (!run) return;
     if (run.paused) {
       run.paused = false;
+      if (run.t0 != null && run.pausedAt) run.t0 += Date.now() - run.pausedAt; // duraklama süresi çizelgeyi kaydırır
       const k = K(); if (k.cur) { k.cur.startedAt = Date.now() - (k.pausedFrac || 0) * k.cur.dur; k.paused = false; }
       const g = run.segs[run.i];
       if (g && !g.sessiz && run.playing === run.i) audio.play().catch(() => {}); // başlamamış parçayı playFrom başlatır
       else if (g && run.playing === run.i) silentTimer = setTimeout(segDone, (1 - (k.pausedFrac || 0)) * (g.son - g.bas));
     } else {
-      run.paused = true;
+      run.paused = true; run.pausedAt = Date.now();
       clearTimeout(silentTimer);
       audio.pause();
       const k = K(); if (k.cur) { k.pausedFrac = Math.min(0.999, (Date.now() - k.cur.startedAt) / k.cur.dur); k.paused = true; }
@@ -3783,11 +3867,16 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function step(d) {
     if (imam) { const i = Math.max(0, Math.min(imam.list.length - 1, imam.i + d)); imam.tracker.goto(i); imamShow(i); return; }
     if (run) {
+      // baştaki 10 sn'lik "okunacak ayetler" kartında ileri/geri yok sayılır (okuma kart bitince baştan başlar)
+      if (!run.basladi) return;
+      // cuma okumasında kumandaya/ok tuşuna yanlışlıkla basılınca ayet atlanmasın (atlanan ayet hatimden düşerdi)
+      if (run.oto) { App.toast('Cuma okuması sürüyor; ayet atlanmaz. Önce durdurun.'); return; }
       let j = run.i + d;
       while (run.segs[j] && run.segs[j].tip !== 'ayet' && d < 0) j += d;
       if (j < 0) j = 0;
       if (!run.segs[j]) return;
       audio.pause();
+      if (run.at) run.t0 = Date.now() - run.at[j]; // elle atlandı: çizelge buradan sürer
       playFrom(j);
       return;
     }
@@ -3804,7 +3893,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     }
     if (run && !run.oto) {
       const j = run.segs.findIndex((g) => g.tip === 'ayet' && g.s === s && g.a === i + 1);
-      if (j >= 0) { audio.pause(); playFrom(j); return; }
+      if (j >= 0) { audio.pause(); if (run.at) run.t0 = Date.now() - run.at[j]; playFrom(j); return; } // kart sürüyorsa kart biter, buradan okunur
     }
     if (run && run.oto) { App.toast('Cuma okuması sürüyor; önce durdurun.'); return; }
     $('#kAyet').value = String(i + 1);
@@ -3870,7 +3959,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   function imamStop(silent) {
     const was = imam;
-    imam = null;
+    imam = null; showSeq++;
     if (was) { try { was.rec.onend = null; was.rec.abort(); } catch (e) { /* yok say */ } }
     updateImamBtn();
     if (was && !silent) { K().cur = null; App.broadcast(); App.persist(); setStatus(''); markList(); onizle(); }
@@ -3960,15 +4049,32 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (!pl) return null;
     return Object.assign(pl, { end, startAt: end - RES - pl.total });
   }
-  let autoBusy = false, readyDay = '';
+  let autoBusy = false, readyDay = '', eksikSes = [];
   const LOADED_AT = Date.now(), YENILE_KEY = 'hutbe-kuran.yenilendi';
+  // Tıklanmadan ses çalınabiliyor mu (Chrome Hutbe-Baslat.bat kısayoluyla açıldıysa evet). Değilse okuma öncesi
+  // sayfa yenilenmez: yenilenen sayfada tarayıcı sesi engeller.
+  let sesIzni = null;
+  (async () => {
+    try { const a = new Audio('data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA=='); a.volume = 0; await a.play(); a.pause(); sesIzni = true; }
+    catch (e) { sesIzni = e && e.name === 'NotAllowedError' ? false : null; }
+  })();
   async function autoTick() {
-    if (!ayar.oto || autoBusy || run && run.oto || imam) return;
+    if (run && run.oto) { // okuyan sekme kaydı tazeler: başka bir sekme (ya da yenilenen sayfa) okumanın sürdüğünü bilsin
+      const s = readLS(SON_KEY, {});
+      if (s.durum === 'başladı') writeLS(SON_KEY, Object.assign(s, { canli: Date.now() }));
+      return;
+    }
+    if (!ayar.oto || autoBusy || imam) return;
     const now = App.trueNow(), day = P.parts(now, H());
     if (day.dow !== 5) return;
     const son = readLS(SON_KEY, {});
-    if (son.gun === day.key) return;
     const end = P.at(day, ayar.bit, H()), earliest = P.at(day, ayar.bas, H());
+    if (son.gun === day.key) {
+      // Okuma sürerken sayfa yenilendi ya da tarayıcı çöküp açıldı: süre varsa kalınan yerden sürer (aşağıdaki geç kalma kolu),
+      // yoksa okuma yarıda kalmış sayılır ve cuma okumasının sonundaki gibi hutbe ekranı karartılmış açılır
+      if (son.durum !== 'başladı' || run || (son.canli && Date.now() - son.canli < 10000)) return; // başka sekmede sürüyor
+      if (now > end - 45000) return yarida(day, son, now < end + 30 * 60000);
+    }
     if (!(end > earliest) || now < earliest - 15 * 60000 || now > end - 45000) return;
     autoBusy = true;
     try {
@@ -3978,7 +4084,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       // (sayfa son 10 dakikada açıldıysa zaten günceldir)
       if (App.trueNow() >= pl.startAt - 5 * 60000 && readLS(YENILE_KEY, '') !== day.key) {
         writeLS(YENILE_KEY, day.key);
-        if (Date.now() - LOADED_AT > 10 * 60000 && !App.listening && navigator.onLine) { location.reload(); return; }
+        if (Date.now() - LOADED_AT > 10 * 60000 && !App.listening && navigator.onLine && sesIzni === true) { location.reload(); return; }
       }
       if (readLS(VAAZ_KEY, '') === day.key) { // bu hafta vaaz: okuma yok
         if (App.trueNow() < pl.startAt) return;
@@ -3988,21 +4094,53 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
         renderSettings();
         return;
       }
-      // Sesler hazır olsun (indirilmemişse şimdi indir)
-      if (readyDay !== day.key) {
-        await Promise.all([...new Set(pl.segs.map((g) => g.dosya).filter((x) => typeof x === 'number'))].map((n) => sesBlob(n, true)));
+      // Sesler hazır olsun (indirilmemişse şimdi indir). İndirilemeyen ses olursa uyarılır; başlama saatine yakın yeniden
+      // denenmez (başlama gecikmesin), okuma kayıtlı seslerin yettiği yere kadar yapılır.
+      if (readyDay !== day.key && (!eksikSes.length || App.trueNow() < pl.startAt - 5000)) {
+        const eksik = [];
+        for (const n of new Set(pl.segs.map((g) => g.dosya).filter((x) => typeof x === 'number'))) await sesBlob(n, true).catch(() => eksik.push(n));
         await pagesFor(pl.segs).catch(() => {});
-        readyDay = day.key;
+        eksikSes = eksik;
+        if (!eksik.length) readyDay = day.key;
+        else if (!run && !imam) setStatus(`Cuma okumasının sesi indirilemedi: ${eksik.map(sureAd).join(', ')} (internet yok). İnternet gelince yeniden denenecek.`, true);
       }
       const t = App.trueNow();
-      if (t < pl.startAt) return;
+      const surdur = son.gun === day.key; // yenilenen sayfada okuma beklemeden kalınan yerden sürer
+      if (t < pl.startAt && !surdur) { if (pl.startAt - t < 2100) setTimeout(autoTick, pl.startAt - t + 10); return; } // tam saniyesinde başlasın
       // Geç kalındıysa (bilgisayar geç açıldı, tarayıcı uyudu) kalan süreye sığan kadar okunur
       if (t - pl.startAt > 3000) {
         const kap = await closing();
         pl = P.plan(META, pos, end - t - RES, { kapanisMs: kap.ms, sayfaSonu: await sayfaSonu() });
-        if (!pl) { writeLS(SON_KEY, { gun: day.key, durum: 'süre yetmedi' }); return; }
+        if (!pl) { if (son.gun === day.key) return yarida(day, son, true); writeLS(SON_KEY, { gun: day.key, durum: 'süre yetmedi' }); return; }
       }
-      writeLS(SON_KEY, { gun: day.key, durum: 'başladı', bas: fmt(App.trueNow()) });
+      // Canlı vaaz çevirisi ya da hutbe dinlemesi sürüyorsa otomatik okuma onu kesmez: bu cuma okunmaz
+      if (state().mode === 'vaaz' || App.listening) {
+        const ne = state().mode === 'vaaz' ? 'vaaz' : 'hutbe dinlemesi';
+        writeLS(SON_KEY, { gun: day.key, durum: ne + ' sürüyordu (okunmadı)' });
+        App.toast(`Cuma okuması başlatılmadı: ${ne} sürüyor`);
+        setStatus(`Cuma okuması başlatılmadı: okuma saatinde ${ne} sürüyordu`, true);
+        renderSettings();
+        return;
+      }
+      // İndirilemeyen ses varsa okuma, o sesten önceki ayetlerde biter (kapanış yine okunur)
+      if (eksikSes.length) {
+        let j = pl.segs.findIndex((g) => typeof g.dosya === 'number' && eksikSes.includes(g.dosya));
+        if (j >= 0) {
+          while (j > 0 && pl.segs[j - 1].tip === 'besmele') j--;
+          const segs = pl.segs.slice(0, j).concat(pl.segs.filter((g) => g.tip === 'kapanis'));
+          if (!segs.some((g) => g.tip === 'ayet')) {
+            writeLS(SON_KEY, { gun: day.key, durum: 'ses yok (okunmadı)' });
+            App.toast('Cuma okuması yapılamadı: ses bu bilgisayarda kayıtlı değil ve internet yok');
+            setStatus('Cuma okuması yapılamadı: ' + eksikSes.map(sureAd).join(', ') + ' sesi kayıtlı değil (internet yok)', true);
+            if (state().mode !== 'vaaz') { projectionFull(); afterReading(); }
+            renderSettings();
+            return;
+          }
+          App.toast('Bazı sureler kayıtlı değil (internet yok): okuma kayıtlı seslerin yettiği yerde bitecek');
+          pl = Object.assign({}, pl, { segs });
+        }
+      }
+      writeLS(SON_KEY, { gun: day.key, durum: 'başladı', bas: son.gun === day.key && son.bas ? son.bas : fmt(App.trueNow()) });
       const from = { s: pos.s, a: pos.a };
       projectionFull();
       start(pl.segs, {
@@ -4020,14 +4158,21 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     } finally { autoBusy = false; }
   }
   setInterval(autoTick, 2000);
+  // Yenilenen sayfada sürdürülecek süre kalmadı: okuma yarıda kalmış sayılır, hutbe ekranı karartılmış açılır
+  function yarida(day, son, ekran) {
+    writeLS(SON_KEY, { gun: day.key, durum: 'yarıda kaldı (sayfa yenilendi)', bas: son.bas });
+    if (ekran && state().mode !== 'vaaz') { projectionFull(); afterReading(); }
+    renderSettings();
+  }
   // Okuma bitti: hutbe moduna geç, ekran kararsın (imam hutbeye çıkınca görevli açar)
   function afterReading() {
-    setTimeout(async () => {
+    setTimeout(() => {
+      if (run || imam || state().mode === 'vaaz') return; // bu arada görevli yeni bir okuma, takip ya da vaaz başlattı
       K().cur = null;
       App.setMode('hutbe');
-      await App.refreshHutbe().catch(() => {}); // en yeni hutbe ve düzeltmeler
-      App.blank(true);
+      App.blank(true); // önce karart: internet yavaşsa hutbe metni ekranda beklemesin
       App.renderLive();
+      App.refreshHutbe().catch(() => {}).then(() => { if (state().mode === 'hutbe') App.renderLive(); }); // en yeni hutbe ve düzeltmeler (arka planda)
     }, 1500);
   }
   // Projeksiyon: ayrı pencere açıksa o kullanılır; değilse bu pencerede tam ekran gösterilir
@@ -4060,6 +4205,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   $('#kioskClose').onclick = closeKiosk;
 
   async function pagesFor(segs) {
+    // sure metinleri de (kuran/s/NNN.json): internetsiz cumada ekranda meal ve Arapça metin olsun
+    for (const n of new Set(segs.filter((g) => g.tip === 'ayet').map((g) => g.s))) await sure(n).catch(() => {});
     const ps = new Set();
     for (const g of segs) for (const p of await pagesOf(g)) ps.add(p);
     for (const p of ps) await pageBlob(p);
@@ -4096,6 +4243,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (list.dataset.kuran !== String(s)) { // liste başka bir şey (hutbe, vaaz, başka sure) gösteriyorsa yeniden çiz
       listSure = s;
       const d = await sure(s).catch(() => null);
+      if (state().mode !== 'kuran' || (K().sel || 1) !== s) return; // beklerken hutbeye dönüldü ya da başka sure seçildi
       if (!d) { delete list.dataset.kuran; list.innerHTML = '<li class="empty-msg">Bu surenin metni indirilemedi (internet yok).</li>'; return; }
       list.dataset.kuran = String(s);
       list.innerHTML = d.ar.map((t, i) => {
@@ -4349,7 +4497,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       for (let n = 1; n <= 114; n++) {
         $('#koSes').textContent = `Tüm Kur'an indiriliyor: ${n} / 114 (${sureAd(n)})`;
         if (!run && !imam) setStatus(`Tüm sureler indiriliyor: ${n} / 114 (${sureAd(n)})`);
-        try { await sesBlob(n, true); } catch (e) { $('#koSes').textContent = `İndirme durdu (${sureAd(n)}): internet bağlantısını kontrol edin.`; allJob = null; return; }
+        try { await sesBlob(n, true); await sure(n); } catch (e) { $('#koSes').textContent = `İndirme durdu (${sureAd(n)}): internet bağlantısını kontrol edin.`; allJob = null; return; }
       }
       for (let p = 2; p <= 606; p++) {
         if (p % 10 === 0) { $('#koSes').textContent = `Mushaf sayfaları indiriliyor: ${p} / 606`; if (!run && !imam) setStatus($('#koSes').textContent); }
@@ -4417,7 +4565,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
 <script>// Telefon kumandası — bilgisayar tarafı.
 // Bilgisayar ile telefon, herkese açık ücretsiz bir MQTT sunucusu üzerinden haberleşir (aynı Wi-Fi gerekmez).
 // Her kurulum rastgele, tahmin edilemez bir "oda" kodu alır; kumanda bağlantısı bu kodu içerir.
-// Mesajlarda yalnızca hutbe metni ve ekran durumu bulunur; kişisel veri gönderilmez.
+// Mesajlarda hutbe metni, ekran durumu, duyulan söz ve telefon adları bulunur. Sunucuda kalıcı duran (retained)
+// yalnızca hutbe metni ile "bilgisayar kapalı" bilgisidir; ekran durumu anlık gönderilir, saklanmaz.
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
@@ -4450,19 +4599,39 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
 
   // Komut imzası (HMAC-SHA256). Telefon tarafı (kumanda.html) aynı metni imzalar.
   const signText = (d) => [d.cmd, d.id, d.t, d.i === undefined ? '' : d.i, d.on === undefined ? '' : d.on].join('|') + (d.x === undefined ? '' : '|' + d.x);
+  // Komut en çok bu kadar eski (ya da ileri) olabilir. Telefon bilgisayarın saatine göre imzalar (status'taki beat).
+  const WINDOW = 2 * 60 * 1000;
   let hmacKey = null, hmacFor = '';
   async function keyObj() {
     if (hmacFor !== saved.key) {
-      hmacKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(saved.key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+      hmacKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(saved.key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
       hmacFor = saved.key;
     }
     return hmacKey;
   }
+  const hexBytes = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+  async function verifyText(text, sig) {
+    if (typeof sig !== 'string' || !/^[0-9a-f]{64}$/.test(sig)) return false;
+    try { return await crypto.subtle.verify('HMAC', await keyObj(), hexBytes(sig), new TextEncoder().encode(text)); } catch (e) { return false; }
+  }
   async function verified(d) {
-    if (typeof d.sig !== 'string' || !/^[0-9a-f]{64}$/.test(d.sig) || !Number.isFinite(d.t)) return false;
-    if (Math.abs(Date.now() - d.t) > 10 * 60 * 1000) return false; // eski bir komutun tekrar gönderilmesine karşı
-    const sig = new Uint8Array(d.sig.match(/../g).map((h) => parseInt(h, 16)));
-    try { return await crypto.subtle.verify('HMAC', await keyObj(), sig, new TextEncoder().encode(signText(d))); } catch (e) { return false; }
+    if (!Number.isFinite(d.t) || Math.abs(Date.now() - d.t) > WINDOW) return false; // eski bir komutun tekrar gönderilmesine karşı
+    return verifyText(signText(d), d.sig);
+  }
+  // Bilgisayardan giden status ve "phone" mesajları da aynı anahtarla imzalanır: JSON'un sonuna ,"sig":"…" eklenir,
+  // imza bu alan olmadan kalan metnin üzerindedir (konu adı öne eklenir: "status|{…}"). Eski telefonlar sig alanını yok sayar.
+  const SIG_RE = /,"sig":"([0-9a-f]{64})"\}$/;
+  const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  async function signText2(text) { return hex(await crypto.subtle.sign('HMAC', await keyObj(), new TextEncoder().encode(text))); }
+  async function signedJson(kind, obj) {
+    const body = JSON.stringify(obj);
+    return body.slice(0, -1) + ',"sig":"' + (await signText2(kind + '|' + body)) + '"}';
+  }
+  async function signedBody(kind, raw) {
+    const m = raw.match(SIG_RE);
+    if (!m) return null;
+    const body = raw.slice(0, m.index) + '}';
+    return (await verifyText(kind + '|' + body, m[1])) ? body : null;
   }
 
   const scripts = {};
@@ -4487,7 +4656,21 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   let phoneSeen = 0;
   let lastStatus = '';
   let lastRows = '';
-  const seenIds = new Set();
+  // Uygulanan komutların kimlikleri, sayfa yenilense de saklanır: yakalanmış bir komut yeniden gönderilirse uygulanmaz.
+  // Pencere (WINDOW) dışındaki komutlar zaten reddedildiği için yalnızca son 2 dakikanınkiler tutulur.
+  const SEEN_KEY = 'hutbe-ekran.kumanda-komutlar';
+  const seenIds = new Map(); // komut kimliği -> komutun zamanı (d.t)
+  try {
+    const o = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') || {};
+    for (const k of Object.keys(o)) if (Number.isFinite(o[k]) && Math.abs(Date.now() - o[k]) <= WINDOW + 60000) seenIds.set(k, o[k]);
+  } catch (e) { /* kayıt yok */ }
+  let seenTimer = 0;
+  function saveSeen() {
+    clearTimeout(seenTimer); seenTimer = 0;
+    const now = Date.now();
+    for (const [k, t] of seenIds) if (Math.abs(now - t) > WINDOW + 60000) seenIds.delete(k);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(seenIds))); } catch (e) { /* kayıt yok */ }
+  }
 
   async function connect() {
     if (clients.length) return;
@@ -4509,6 +4692,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       // Telefonun ilk deneyeceği sunucu: ilk kurulumda hangisi önce bağlandıysa (QR koddaki b=)
       if (saved.broker == null) { saved.broker = idx; save(); renderPanel(); }
       c.subscribe([base() + 'cmd', base() + 'phone'], { qos: 0 });
+      // Sunucuda kalmış eski durum (kapalı bilgisi ya da eski sürümün kalıcı durumu) silinir; durum artık saklanmadan gider
+      try { c.publish(base() + 'status', '', { retain: true }); } catch (e) { /* yok say */ }
       lastStatus = ''; lastRows = '';
       refreshConn();
       publish(true);
@@ -4539,20 +4724,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
 
   // ---------- Telefondan gelen komutlar ----------
   function onMessage(topic, payload) {
-    if (topic.endsWith('/phone')) {
-      const was = phoneLive();
-      phoneSeen = Date.now();
-      // Telefon kendini tanıtır: ana kumandadaki "Sesi kim dinlesin?" listesine girer
-      try {
-        const p = JSON.parse(String(payload));
-        if (p && typeof p.dev === 'string' && /^[a-z0-9]{6,16}$/.test(p.dev)) {
-          if (!devices.has(p.dev) && devices.size > 30) devices.delete(devices.keys().next().value);
-          devices.set(p.dev, { n: String(p.name || 'Telefon').replace(/[\u0000-\u001f]/g, '').slice(0, 40), m: p.mic ? 1 : 0, at: Date.now() });
-        }
-      } catch (e) { /* eski telefon sayfası */ }
-      if (!was) { setState('Telefon bağlı', 'on'); App.toast('Telefon kumandası bağlandı'); }
-      return;
-    }
+    if (topic.endsWith('/phone')) { onPhone(String(payload)); return; }
     if (!topic.endsWith('/cmd')) return;
     let d;
     try { d = JSON.parse(String(payload)); } catch (e) { return; }
@@ -4563,13 +4735,29 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       apply(d);
     });
   }
+  // Telefon kendini tanıtır: ana kumandadaki "Sesi kim dinlesin?" listesine girer. İmzasız/eski mesaj yok sayılır.
+  async function onPhone(raw) {
+    const body = await signedBody('phone', raw);
+    if (!body) return;
+    let p;
+    try { p = JSON.parse(body); } catch (e) { return; }
+    if (!p || !Number.isFinite(p.t) || Math.abs(Date.now() - p.t) > WINDOW) return;
+    const was = phoneLive();
+    phoneSeen = Date.now();
+    if (typeof p.dev === 'string' && /^[a-z0-9]{6,16}$/.test(p.dev)) {
+      if (!devices.has(p.dev) && devices.size > 30) devices.delete(devices.keys().next().value);
+      devices.set(p.dev, { n: String(p.name || 'Telefon').replace(/[\u0000-\u001f]/g, '').slice(0, 40), m: p.mic ? 1 : 0, at: Date.now() });
+    }
+    if (!was) { setState('Telefon bağlı', 'on'); App.toast('Telefon kumandası bağlandı'); }
+  }
   const devices = new Map(); // telefon kimliği -> { n: ad, m: ses tanıma var mı, at: son görülme }
   let queue = Promise.resolve();
   let rejected = 0;
   function apply(d) {
-    if (seenIds.has(d.id)) return; // aynı komut iki kez gelirse bir kez uygula
-    seenIds.add(d.id);
-    if (seenIds.size > 3000) seenIds.delete(seenIds.values().next().value);
+    if (seenIds.has(d.id)) return; // aynı komut iki kez gelirse (ya da yenilemeden önce uygulandıysa) bir kez uygula
+    seenIds.set(d.id, d.t);
+    if (seenIds.size > 3000) seenIds.delete(seenIds.keys().next().value);
+    if (!seenTimer) seenTimer = setTimeout(saveSeen, 1000);
     phoneSeen = Date.now();
     const on = d.on === true;
     switch (d.cmd) {
@@ -4622,10 +4810,13 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   let lastBeat = 0;
   let lastKey = '';
+  let outQ = Promise.resolve();
+  let rowsSig = '', rowsSigFor = null;
   function publish(force) {
     if (!connected) return;
     const rows = rowsPayload();
-    if (rows !== lastRows) { lastRows = rows; pub(base() + 'rows', rows, { retain: true }); }
+    // Cümleler kalıcı (retained) gider; imzaları status'ta (rsig) olduğu için değişince status da hemen gönderilir
+    if (rows !== lastRows) { lastRows = rows; force = true; pub(base() + 'rows', rows, { retain: true }); }
     const snap = snapshot();
     const s = JSON.stringify(snap);
     const now = Date.now();
@@ -4637,7 +4828,12 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       lastStatus = s;
       lastKey = key;
       lastBeat = now;
-      pub(base() + 'status', JSON.stringify(Object.assign(snap, { beat: now })), { retain: true });
+      // İmzalı, saklanmadan (retain yok): duyulan söz ve telefon adları sunucuda kalmaz. Telefon bağlanınca ping atar,
+      // bilgisayar hemen durumu yollar; en geç 10 sn'de bir zaten yollanır.
+      outQ = outQ.then(async () => {
+        if (rowsSigFor !== rows) { rowsSig = await signText2('rows|' + rows); rowsSigFor = rows; }
+        pub(base() + 'status', await signedJson('status', Object.assign(snap, { beat: now, rsig: rowsSig })));
+      }).catch(() => {});
     }
   }
   // Değişiklik olur olmaz gönder (zamanlayıcıya bağlı kalma: arka plandaki sayfada zamanlayıcılar yavaşlar)
@@ -4706,7 +4902,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
 
   // Daha önce kumanda kullanıldıysa program açılınca kendiliğinden bağlan (telefonda kodu yeniden okutmak gerekmez)
   if (saved.enabled) connect();
-  window.addEventListener('beforeunload', disconnect);
+  window.addEventListener('beforeunload', () => { saveSeen(); disconnect(); });
 })();
 </script>
 </body>
