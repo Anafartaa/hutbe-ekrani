@@ -3639,7 +3639,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (g.tip === 'ayet') run.lastRead = { s: g.s, a: g.a };
     if (run.oto && g.tip === 'ayet') savePos(P.nextPos(META, { s: g.s, a: g.a }));
     if (!nx) { audio.pause(); return finish(true); }
-    if (P.contiguous(g, nx) && !audio.paused) { run.i++; show(nx, Math.max(0, audio.currentTime * 1000 - nx.bas)); return; }
+    if (P.contiguous(g, nx) && !audio.paused) { run.i++; run.playing = run.i; show(nx, Math.max(0, audio.currentTime * 1000 - nx.bas)); return; }
     audio.pause();
     playFrom(run.i + 1);
   }
