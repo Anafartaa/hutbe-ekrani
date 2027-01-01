@@ -3389,8 +3389,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     try {
       const m = await fetchJson(BASE + 'sureler.json');
       if (m.surum !== META.surum) {
-        SURE.clear(); MU = null; pageJobs.clear();
-        for (const k of await dbKeys('veri')) if (/^(s|m)/.test(String(k))) await dbDel('veri', k); // sure metinleri, mushaf ve sayfaları
+        SURE.clear(); MU = null; BO = null; pageJobs.clear();
+        for (const k of await dbKeys('veri')) if (/^(s|m|bosluk)/.test(String(k))) await dbDel('veri', k); // sure metinleri, mushaf ve sayfaları
       }
       META = m;
       await dbPut('veri', 'meta', m);
@@ -3622,7 +3622,12 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     c.dur = Math.max(1, g.son - g.bas);
     const k = K();
     k.cur = c; k.paused = false;
-    if (g.tip === 'ayet') k.sel = g.s;
+    if (g.tip === 'ayet' || g.tip === 'besmele') {
+      k.sel = g.s;
+      // okuma sonraki sureye geçti: yan liste de o sureye geçsin
+      if ($('#kSure') && +$('#kSure').value !== g.s) { $('#kSure').value = String(g.s); renderList(); }
+      if (g.tip === 'ayet' && $('#kAyet') && (run || imam)) $('#kAyet').value = String(g.a);
+    }
     App.broadcast(); App.persist(); App.notify();
     markList();
     setStatus(statusText());
@@ -3977,7 +3982,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       if (readLS(VAAZ_KEY, '') === day.key) { // bu hafta vaaz: okuma yok
         if (App.trueNow() < pl.startAt) return;
         writeLS(SON_KEY, { gun: day.key, durum: 'vaaz (okunmadı)' });
-        if (!(state().mode === 'hutbe' && state().blank)) { projectionFull(); afterReading(); }
+        // hutbe zaten karartılmışsa ya da vaaz çevirisi sürüyorsa dokunulmaz
+        if (!(state().mode === 'hutbe' && state().blank) && state().mode !== 'vaaz') { projectionFull(); afterReading(); }
         renderSettings();
         return;
       }
@@ -4102,7 +4108,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   function markList() {
     const c = K().cur, s = +($('#kSure') && $('#kSure').value) || 1;
-    const cur = c && c.tip === 'ayet' && c.s === s ? c.a - 1 : run ? -1 : (+$('#kAyet').value || 1) - 1;
+    const cur = c && c.tip === 'ayet' && c.s === s ? c.a - 1 : run || imam ? -1 : (+$('#kAyet').value || 1) - 1;
     document.querySelectorAll('#liveList li[data-i]').forEach((li) => {
       const i = +li.dataset.i;
       li.className = i === cur ? 'cur' : '';
@@ -4128,8 +4134,17 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const cur = c && c.tip === 'ayet' && c.s === n ? c.a - 1 : Math.max(0, (+($('#kAyet') && $('#kAyet').value) || 1) - 1);
     return { rows, cur, title: c ? `${c.sureAd} ${c.tip === 'ayet' ? c.a + '. ayet' : c.tip === 'bilgi' ? '· okunacak ayetler' : ''}` : 'Kuran' };
   }
-  $('#kSure').addEventListener('change', () => { K().sel = +$('#kSure').value; $('#kAyet').value = '1'; App.persist(); renderList(); });
-  $('#kAyet').addEventListener('change', markList);
+  $('#kSure').addEventListener('change', () => {
+    K().sel = +$('#kSure').value; $('#kAyet').value = '1';
+    haftaKartiKaldir();
+    App.persist(); renderList(); $('#kSure').blur(); // Enter tuşu okumayı başlatabilsin
+  });
+  // seçilen haftanın "okunacak ayetler" kartı, başka yer seçilince projeksiyondan kalkar
+  function haftaKartiKaldir() {
+    const c = K().cur;
+    if (!run && !imam && c && c.tip === 'bilgi' && c.hafta) { K().cur = null; K().paused = false; haftaNo = 0; if ($('#kHafta')) $('#kHafta').value = ''; App.broadcast(); App.persist(); setStatus(''); }
+  }
+  $('#kAyet').addEventListener('change', () => { if (!haftaSecili()) haftaKartiKaldir(); markList(); });
   $('#kPlay').onclick = () => okut();
   function okut() {
     if (run) return pause();
@@ -4173,7 +4188,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   }
   $('#kHafta').addEventListener('change', async () => {
     haftaNo = +$('#kHafta').value || 0;
-    if (!haftaNo) return;
+    $('#kHafta').blur(); // seçim kutusunda kalırsa Enter okumayı başlatamaz
+    if (!haftaNo) return haftaKartiKaldir();
     if (run && run.oto) { App.toast('Cuma okuması sürüyor; önce durdurun.'); return; }
     if (imam) imamStop(true);
     if (run) stop(true);
