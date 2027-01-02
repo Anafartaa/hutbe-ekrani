@@ -1552,6 +1552,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (e) e.preventDefault();
     if (Date.now() - lastEsc < 400) return true; // aynı basış iki pencereden gelirse bir kez say
     lastEsc = Date.now();
+    if (isKuran()) { if (KUR() && KUR().esc) KUR().esc(); return true; } // Kuran: Esc projeksiyondan çıkar (karartma yalnızca hutbede)
     escKey();
     return true;
   }
@@ -2567,6 +2568,10 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     notify: () => notify(),
     setMode: (m) => setMode(m),
     tlog: (y, d) => tlog(y, d),
+    esc: () => handleEsc(null),
+    // Kuran "İmam okuyor": Ayarlar > Mikrofon'da seçilen mikrofonun ses izi (seçilmemişse ya da takılı değilse null: varsayılan)
+    micTrack: async () => { await holdMic(); const t = micSel && micStream && micStream.getAudioTracks()[0]; return t && t.readyState === 'live' ? t : null; },
+    micBirak: () => { if (!listening) releaseMic(); },
     renderLive: () => renderLive(),
     updateHeader: () => updateHeader(),
     trueNow: () => trueNow(),
@@ -3288,14 +3293,27 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       this.win = opts.win || [[32, 0.34], [20, 0.3], [14, 0.22]];
       // Ses tanıma kelime düşürdüğü için metinde duyulmayan harf, duyulan yanlış harften ucuzdur (benzetimde en iyi 0,4)
       this.del = opts.del || 0.4;
+      this.durak = opts.durak != null ? opts.durak : 2;
+      this.bas = opts.bas != null ? opts.bas : 8; // sonraki ayetin başı: bu kadar harf duyulunca geçilir (0: kapalı)
+      this.sonEsl = null; // son eşleşmenin bittiği harf
       this.ileri = opts.ileri || 0.08; // ileri atlama cezası (ayet başına, harf başına)
     }
     partAt(pos) { let i = 0; while (i + 1 < this.parts.length && this.off[i + 1] <= pos) i++; return i; }
     goto(i) {
       this.cur = Math.max(0, Math.min(i, this.parts.length - 1));
-      this.heard = ''; this.interim = ''; this.floor = this.off[this.cur]; this.lastOk = this.now();
+      this.heard = ''; this.interim = ''; this.floor = this.off[this.cur]; this.lastOk = this.now(); this.sonEsl = null;
     }
-    addFinal(text) { this.heard = (this.heard + letters(text)).slice(-400); this.interim = ''; return this._eval(); }
+    // Kesinleşme = imam durakladı (hutbe takibindeki gibi). Ayetin son kelimesi duyulmuşsa (eşleşme ayetin son
+    // 'durak' harfi içinde bitti) ayet bitmiştir: imam nefes alırken sonraki ayet ekrana gelir.
+    addFinal(text) {
+      this.heard = (this.heard + letters(text)).slice(-400); this.interim = '';
+      const c = this._eval();
+      if (this.durak > 0 && this.sonEsl != null && c + 1 < this.parts.length && this.partAt(this.sonEsl) === c &&
+          this.off[c + 1] - 1 - this.sonEsl < this.durak && this.parts[c].length >= 4) {
+        this.cur = c + 1; this.floor = Math.max(this.floor, this.off[c + 1] - 12); this.sonEsl = null; this.onChange(this.cur);
+      }
+      return this.cur;
+    }
     setInterim(text) { this.interim = letters(text); return this._eval(); }
     // Yakındaki ayetlerde (okunanın biraz gerisinden 4 ayet ileriye) duyulan son L harfin en iyi yeri.
     // İleri atladıkça küçük bir ceza: aynı ifade tekrar ediyorsa (Rahmân'daki nakarat) en yakındaki seçilir.
@@ -3335,9 +3353,19 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
         const Q = H.slice(-24), g = bestMatch(this.T, Q, 0, this.T.length);
         if (g.end >= 0 && g.cost <= 0.22 * Q.length) r = g;
       }
+      // Hutbe takibindeki gibi: sonraki ayetin ilk ~2 kelimesi (ilk 8 harf) duyulanın sonunda geçiyorsa yeni ayete
+      // geçilmiştir; önceki ayetin sonu eksik duyulmuş olsa da. O harfler okunan ayette de geçiyorsa bu kural uygulanmaz.
+      const nx = this.cur + 1;
+      if (this.bas > 0 && nx < this.parts.length && this.parts[nx].length >= this.bas) {
+        const S = this.parts[nx].slice(0, this.bas), tail = H.slice(-(this.bas + 3));
+        if (!this.parts[this.cur].includes(S) && tail.length >= this.bas - 1) {
+          const g = bestMatch(tail, S, 0, tail.length);
+          if (g.cost <= 1 && g.end >= tail.length - 2 && (!r || this.partAt(r.end) <= this.cur)) r = { cost: g.cost, end: this.off[nx] + this.bas - 1 };
+        }
+      }
       if (!r) return this.cur;
       const L = 20;
-      this.lastOk = this.now();
+      this.lastOk = this.now(); this.sonEsl = r.end;
       let i = this.partAt(r.end);
       // Parçanın ilk 2 harfi yeni ayet için yetmez (bir önceki ayetin sonuyla karışabilir)
       if (i > this.cur && r.end - this.off[i] < 2) i = this.partAt(this.off[i] - 1);
@@ -3876,12 +3904,14 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     App.broadcast(); updatePlayBtn(); setStatus(statusText());
   }
 
-  // Elle: seçilen sureyi seçilen ayetten sure sonuna kadar oku
+  // Elle: seçilen yerden, cuma okuma süresi (Ayarlar > Kuran: en erken başlangıç–bitiş) dolana kadar oku. Sure bitince
+  // durmaz, sonraki sureye besmeleyle geçer (Fâtiha'dan Bakara'ya); Sadakallahulazîm yalnızca okumanın sonunda okunur.
+  // Cuma okumasındaki gibi mushaf sayfasının sonunda biter.
   async function manual(s, a) {
     const M = await meta();
     const pos = { s, a: Math.max(1, Math.min(a || 1, M.sureler[s - 1].ayet)) };
     const kap = await closing();
-    const pl = P.plan(M, pos, 1e9, { sonSure: true, kapanis: $('#kKapanis') ? $('#kKapanis').checked : true, kapanisMs: kap.ms });
+    const pl = P.plan(M, pos, Math.max(60000, windowMs() - RES), { kapanis: $('#kKapanis') ? $('#kKapanis').checked : true, kapanisMs: kap.ms, sayfaSonu: await sayfaSonu() });
     if (pl) start(pl.segs, {});
   }
   // İleri/geri: aynı okumada sonraki/önceki ayete atla; okuma yoksa seçili ayeti değiştir
@@ -3968,8 +3998,17 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       else if (e.error === 'network') setStatus('İnternet yok: ses tanıma için internet gerekir. Ayetleri ← → ile ilerletebilirsiniz.', true);
     };
     // Chrome oturumu (sessizlikte) kapatınca kesinleşmemiş sözler kaybolmasın: kesinleşmiş sayılır
-    rec.onend = () => { if (imam === me && me.bekleyen) { tracker.addFinal(me.bekleyen); me.bekleyen = ''; } if (imam === me) setTimeout(() => { try { if (imam === me) rec.start(); } catch (err) { /* zaten açık */ } }, 250); };
-    try { rec.start(); } catch (err) { /* yok say */ }
+    // Ayarlar > Mikrofon'da seçilen mikrofon (hutbe dinlemesindeki gibi); Chrome'un eski sürümü desteklemezse varsayılan mikrofon
+    me.track = App.micTrack ? await App.micTrack().catch(() => null) : null;
+    if (imam !== me) return;
+    const recBaslat = () => {
+      const t = me.track;
+      if (t && t.readyState === 'live') { try { rec.start(t); return; } catch (e) { if (e && e.name === 'InvalidStateError') return; } }
+      rec.start();
+    };
+    rec.onend = () => { if (imam === me && me.bekleyen) { tracker.addFinal(me.bekleyen); me.bekleyen = ''; } if (imam === me) setTimeout(() => { try { if (imam === me) recBaslat(); } catch (err) { /* zaten açık */ } }, 250); };
+    try { recBaslat(); } catch (err) { /* yok say */ }
+    if (App.tlog) App.tlog('kuran-dinleme', { mic: me.track ? 'secili: ' + (me.track.label || '') : 'varsayilan' });
     updateImamBtn();
     imamShow(0);
   }
@@ -3985,7 +4024,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function imamStop(silent) {
     const was = imam;
     imam = null; showSeq++;
-    if (was) { try { was.rec.onend = null; was.rec.abort(); } catch (e) { /* yok say */ } }
+    if (was) { try { was.rec.onend = null; was.rec.abort(); } catch (e) { /* yok say */ } if (App.micBirak) App.micBirak(); }
     updateImamBtn();
     if (was && !silent) { K().cur = null; App.broadcast(); App.persist(); setStatus(''); markList(); onizle(); }
   }
@@ -4214,13 +4253,29 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     }
     App.addFrame(kioskFrame);
     box.hidden = false;
-    try { if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {}); } catch (e) { /* izin yok */ }
+    // Pencere zaten tam ekransa (Hutbe-Ekrani.bat "oto" ile açıldı) ayrıca tam ekran istenmez: tarayıcının tam ekranında
+    // Esc tuşu sayfaya ulaşmaz, kumandanın Esc'si (açılış ekranı / projeksiyondan çıkış) çalışmazdı
+    const zatenTam = window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.height - 2;
+    try { if (!document.fullscreenElement && !zatenTam) document.documentElement.requestFullscreen().catch(() => {}); } catch (e) { /* izin yok */ }
     setTimeout(() => App.broadcast(), 400);
   }
   function closeKiosk() {
     $('#kuranKiosk').hidden = true;
     if (kioskFrame) App.removeFrame(kioskFrame);
+    try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) { /* yok say */ }
   }
+  // Esc (Kuran modunda): tam ekran projeksiyondan kontrol ekranına dön; okuma sürer (■ Durdur ile durur)
+  function escTusu() {
+    if (!$('#kuranKiosk').hidden) { closeKiosk(); App.toast('Projeksiyondan çıkıldı · okuma sürüyor (Enter: durdur/devam)'); }
+    else if (App.displayOpen()) App.toast('Projeksiyon ayrı pencerede açık; kapatmak için o pencereyi kapatın.');
+  }
+  // Tam ekranı tarayıcı kendisi kapattıysa (Esc sayfaya ulaşmaz): Kuran'da projeksiyondan çıkılır; hutbe ekranı
+  // (okuma sonrası siyah) açıksa Esc'nin hutbedeki işi yapılır: siyahken açılış ekranı, hutbe baştan
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement || $('#kuranKiosk').hidden) return;
+    if (state().mode === 'kuran') { closeKiosk(); App.toast('Projeksiyondan çıkıldı'); }
+    else if (state().mode === 'hutbe' && App.esc) App.esc();
+  });
   let kioskMove = 0;
   $('#kuranKiosk').addEventListener('mousemove', () => {
     $('#kuranKiosk').classList.add('show-btn');
@@ -4596,7 +4651,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     start(segs, { deneme: true, onDone: () => afterReading() });
   };
 
-  window.HutbeKuran = { enter, haftaListesi, lineImages, imamStart, get imam() { return imam; }, arNorm, renderList, header, go, step, stop, playing, view, plan: fridayPlan, get run() { return run; } };
+  window.HutbeKuran = { enter, esc: escTusu, haftaListesi, lineImages, imamStart, get imam() { return imam; }, arNorm, renderList, header, go, step, stop, playing, view, plan: fridayPlan, get run() { return run; } };
   // Sayfa yenilendiyse yarım kalan ekran temizlenir (ses yeniden başlamaz)
   if (K().cur) { K().cur = null; App.persist(); }
   meta().then(() => { renderSettings(); if (state().mode === 'kuran') renderList(); fromAccount(); }).catch(() => renderSettings());
