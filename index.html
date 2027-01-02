@@ -4381,8 +4381,25 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     const M = await meta(), w = await haftaListesi();
     const simdi = w.findIndex((pl) => pl.ilk.s === pos.s && pl.ilk.a === pos.a); // sıradaki cuma her zaman bir haftanın başıdır
     sel.innerHTML = '<option value="">Haftalar… (hatim ' + w.length + ' cuma)</option>' +
-      w.map((pl, i) => `<option value="${i + 1}"${i + 1 === haftaNo ? ' selected' : ''}>${esc(haftaYazi(M, pl))}${i === simdi ? ' ← sıradaki cuma' : ''}</option>`).join('');
+      w.map((pl, i) => `<option value="${i + 1}"${i + 1 === haftaNo ? ' selected' : ''}>${esc(haftaYazi(M, pl) + haftaSure(pl))}${i === simdi ? ' ← sıradaki cuma' : ''}</option>`).join('');
   }
+  // Haftanın süresi ve şimdi başlatılırsa camideki saatle kaçta biteceği (hafta seçilince okunacak yer zaten gösterildiği için
+  // okuma giriş ekranı olmadan hemen başlar: bitiş = şimdi + okuma süresi)
+  function haftaSure(pl) {
+    const sn = Math.round(pl.total / 1000), d = Math.floor(sn / 60), k = sn % 60;
+    const p = P.parts(App.trueNow() + pl.total, H()), hh = String(Math.floor(p.dk / 60)).padStart(2, '0'), mm = String(p.dk % 60).padStart(2, '0');
+    return ` · ${d} dk${k ? ' ' + k + ' sn' : ''} · şimdi başlarsa bitiş ${hh}:${mm}`;
+  }
+  // Bitiş saatleri güncel kalsın: liste açılırken ve her dakika yenilenir
+  let haftaSaatDk = -1;
+  function haftaSaatYenile() {
+    const sel = $('#kHafta'); if (!sel || !haftalar) return;
+    const dkNow = Math.floor(App.trueNow() / 60000); if (dkNow === haftaSaatDk) return; haftaSaatDk = dkNow;
+    for (const o of sel.options) { const pl = o.value && haftalar[+o.value - 1]; if (pl) o.textContent = o.textContent.replace(/ · \d+ dk.*?bitiş \d\d:\d\d/, haftaSure(pl)); }
+  }
+  setInterval(haftaSaatYenile, 15000);
+  $('#kHafta').addEventListener('mousedown', haftaSaatYenile);
+  $('#kHafta').addEventListener('focus', haftaSaatYenile);
   $('#kHafta').addEventListener('change', async () => {
     haftaNo = +$('#kHafta').value || 0;
     $('#kHafta').blur(); // seçim kutusunda kalırsa Enter okumayı başlatamaz
