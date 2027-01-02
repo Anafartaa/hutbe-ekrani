@@ -1446,6 +1446,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function setBlank(on, auto = false) {
     on = !!on;
     if (!!state.blank === on) return;
+    // Siyah ekran yalnızca hutbe modunda: Kuran ve vaaz ekranı karartılmaz
+    if (on && (state.mode || 'hutbe') !== 'hutbe') { toast('Ekran karartma yalnızca hutbe modunda kullanılır.'); return; }
     state.blank = on;
     state.autoBlank = on && auto;
     $('#btnBlank').setAttribute('aria-pressed', String(state.blank));
@@ -2564,6 +2566,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     persist: () => persist(),
     notify: () => notify(),
     setMode: (m) => setMode(m),
+    tlog: (y, d) => tlog(y, d),
     renderLive: () => renderLive(),
     updateHeader: () => updateHeader(),
     trueNow: () => trueNow(),
@@ -3012,6 +3015,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     if (isKuran() && KUR()) KUR().stop(true); // Kuran'dan çıkınca tilavet durur
     if (mode === 'kuran') { if (listening) stopListening(); if (state.splash) { state.splash = false; $('#btnSplash').setAttribute('aria-pressed', 'false'); } }
     state.mode = mode;
+    if (mode !== 'hutbe' && state.blank) { state.blank = false; state.autoBlank = false; $('#btnBlank').setAttribute('aria-pressed', 'false'); } // siyah ekran yalnızca hutbede
+    $('#btnBlank').disabled = mode !== 'hutbe';
     vbuf = ''; clearTimeout(vbufTimer);
     $$('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
     if (mode === 'hutbe') syncTracker();
@@ -3065,6 +3070,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   if (state.splash && state.autoBlank) state.blank = state.autoBlank = false; // geçen haftanın sonunda kararan ekran açık başlasın
   delete state.ending; // eski sürümden kalan kapanış ekranı durumu
   $('#btnSplash').setAttribute('aria-pressed', String(state.splash));
+  if ((state.mode || 'hutbe') !== 'hutbe' && state.blank) { state.blank = state.autoBlank = false; persist(); } // siyah ekran yalnızca hutbede
+  $('#btnBlank').disabled = (state.mode || 'hutbe') !== 'hutbe';
   $('#btnBlank').setAttribute('aria-pressed', String(!!state.blank));
   updateLangBlock(false);
   persist();
@@ -3242,7 +3249,8 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
 
   // Q'nun, T[from..to) içindeki herhangi bir alt dizeyle en az düzenleme uzaklığı ve bittiği yer.
   // at(i, cost): her bitiş yeri için çağrılır (parça parça en iyiyi bulmak için)
-  function bestMatch(T, Q, from, to, at) {
+  // del: metindeki bir harfin duyulmamasının bedeli (ses tanıma kelime düşürür; duyulan fazladan harf 1)
+  function bestMatch(T, Q, from, to, at, del = 1) {
     const n = Q.length;
     let prev = new Array(n + 1), cur = new Array(n + 1);
     for (let j = 0; j <= n; j++) prev[j] = j;
@@ -3252,7 +3260,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       cur[0] = 0;
       for (let j = 1; j <= n; j++) {
         const sub = prev[j - 1] + (Q.charCodeAt(j - 1) === c ? 0 : 1);
-        cur[j] = Math.min(sub, prev[j] + 1, cur[j - 1] + 1);
+        cur[j] = Math.min(sub, prev[j] + del, cur[j - 1] + 1);
       }
       if (at) at(i, cur[n]);
       if (cur[n] < cost) { cost = cur[n]; end = i; }
@@ -3277,6 +3285,10 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       this.interim = '';
       this.lastOk = this.now();
       this.floor = 0;    // eşleşme bu harften önce aranmaz (elle geçişte / ileri gidildikçe)
+      this.win = opts.win || [[32, 0.34], [20, 0.3], [14, 0.22]];
+      // Ses tanıma kelime düşürdüğü için metinde duyulmayan harf, duyulan yanlış harften ucuzdur (benzetimde en iyi 0,4)
+      this.del = opts.del || 0.4;
+      this.ileri = opts.ileri || 0.08; // ileri atlama cezası (ayet başına, harf başına)
     }
     partAt(pos) { let i = 0; while (i + 1 < this.parts.length && this.off[i + 1] <= pos) i++; return i; }
     goto(i) {
@@ -3289,16 +3301,21 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
     // İleri atladıkça küçük bir ceza: aynı ifade tekrar ediyorsa (Rahmân'daki nakarat) en yakındaki seçilir.
     _near(Q, tol) {
       const L = Q.length, from = Math.max(this.floor, this.off[this.cur] - 12), last = Math.min(this.parts.length - 1, this.cur + 4);
-      const best = new Map();
-      let pi = this.partAt(from);
-      bestMatch(this.T, Q, from, this.off[last + 1], (pos, c) => {
+      const best = new Map(), ilk = this.partAt(from);
+      // Duyulan parça önceki ayetin sonunu da içerir (32 harf): hizalama o kadar geriden başlar, ama sonuç yine
+      // okunan ayetten önceye gidemez. Eskiden arama 12 harf geriden başladığı için kısa ayetlerde doğru yer
+      // pahalı görünüyor, takip ilerideki benzer bir yere kaçıyor ya da takılıyordu.
+      const bas = Math.max(0, from - L);
+      let pi = this.partAt(bas);
+      bestMatch(this.T, Q, bas, this.off[last + 1], (pos, c) => {
         while (pi + 1 < this.parts.length && this.off[pi + 1] <= pos) pi++;
+        if (pi < ilk || pos < from) return;
         const b = best.get(pi);
         if (!b || c < b.cost) best.set(pi, { cost: c, end: pos });
-      });
+      }, this.del);
       let r = null, score = Infinity;
       for (const [i, b] of best) {
-        const ahead = Math.max(0, i - this.cur - 1), sc = b.cost + ahead * 0.08 * L;
+        const ahead = Math.max(0, i - this.cur - 1), sc = b.cost + ahead * this.ileri * L;
         if (sc < score && b.cost <= (ahead ? tol - 0.06 : tol) * L) { score = sc; r = b; }
       }
       return r;
@@ -3308,10 +3325,10 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       if (H.length < 8) return this.cur;
       // Önce uzun parça (güvenilir); uymazsa (arada duyulmayan kelimeler var) daha kısa son parçalar
       let r = null;
-      for (const [L, tol] of [[32, 0.34], [20, 0.3], [14, 0.22]]) {
-        if (H.length < Math.min(L, 14)) break;
+      // Kısa ayetlerde (Fâtiha 2–6, İhlâs) duyulan 8–13 harf de aranır; eskiden 14 harften azı hiç aranmıyordu
+      for (const [L, tol] of this.win) {
         r = this._near(H.slice(-Math.min(L, H.length)), tol);
-        if (r) break;
+        if (r || H.length <= L) break;
       }
       if (!r && this.now() - this.lastOk > 12000 && H.length >= 20) {
         // Uzun süredir eşleşme yok (imam atladı ya da takip kaçtı): bütün surede, daha sıkı ara
@@ -3939,9 +3956,10 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       let interim = '';
       for (let k = e.resultIndex; k < e.results.length; k++) {
         const r = e.results[k];
-        if (r.isFinal) tracker.addFinal(r[0].transcript); else interim += r[0].transcript + ' ';
+        if (r.isFinal) { tracker.addFinal(r[0].transcript); if (App.tlog) App.tlog('kuran-duyulan', { s: r[0].transcript, ekran: imamYer(me) }); } else interim += r[0].transcript + ' ';
       }
       tracker.setInterim(interim);
+      me.bekleyen = interim.trim();
       me.heard = (interim || e.results[e.results.length - 1][0].transcript).trim().slice(-80);
       setStatus(statusText());
     };
@@ -3949,13 +3967,16 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { App.toast('Mikrofon izni yok. Adres çubuğundaki mikrofon simgesinden izin verin.'); imamStop(); }
       else if (e.error === 'network') setStatus('İnternet yok: ses tanıma için internet gerekir. Ayetleri ← → ile ilerletebilirsiniz.', true);
     };
-    rec.onend = () => { if (imam === me) setTimeout(() => { try { if (imam === me) rec.start(); } catch (err) { /* zaten açık */ } }, 250); };
+    // Chrome oturumu (sessizlikte) kapatınca kesinleşmemiş sözler kaybolmasın: kesinleşmiş sayılır
+    rec.onend = () => { if (imam === me && me.bekleyen) { tracker.addFinal(me.bekleyen); me.bekleyen = ''; } if (imam === me) setTimeout(() => { try { if (imam === me) rec.start(); } catch (err) { /* zaten açık */ } }, 250); };
     try { rec.start(); } catch (err) { /* yok say */ }
     updateImamBtn();
     imamShow(0);
   }
+  const imamYer = (m) => { const g = m && m.list[m.i]; return g ? (g.tip === 'besmele' ? 'besmele' : g.s + ':' + g.a) : '-'; };
   function imamShow(i) {
     if (!imam) return;
+    if (App.tlog && imam.list[i]) App.tlog('kuran-gecis', { ekran: imamYer({ list: imam.list, i }) });
     imam.i = i;
     const g = imam.list[i];
     if (g.tip === 'ayet') $('#kAyet').value = String(g.a);
@@ -4421,7 +4442,7 @@ window.HAZIR_HUTBELER = [{"file":"2027-01-01-islam-nimeti.json","date":"01.01.20
   function enter() {
     if (state().mode !== 'kuran') return false;
     if (imam) { step(1); return true; }
-    if (run) { if (run.paused) pause(); return true; }
+    if (run) { if (run.basladi || run.paused) pause(); return true; } // kayıttan okunurken Enter durdurur, tekrar Enter devam ettirir
     okut(); return true;
   }
   window.addEventListener('keydown', (e) => {
